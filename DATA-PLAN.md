@@ -187,3 +187,8 @@
   internal state/grade names are unchanged. Review-state cards are
   still reachable through 复习 (due) and the 开始背词 fallback
   （记忆回顾）, so the memory curve is untouched.
+- Chinese font (2026-12-11): all Chinese UI text uses 思源黑体
+  (Source Han Sans SC), loaded from Google Fonts as Noto Sans SC
+  (same family) weights 400/500/600/700 via a CSS @import in
+  client/src/theme.css; a locally installed Source Han Sans SC wins
+  via the font stack. Japanese words keep the .jp-serif stack.

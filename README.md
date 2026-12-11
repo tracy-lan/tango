@@ -23,10 +23,21 @@ recordings for both the word and the example.
   words.
 - **复习** — flashcards for the words you've been having trouble with
   （不认识 / 模糊 and due reviews).
-- **学过的词** — a plain list of everything you've studied in the current
+- **拼写练习** — spelling practice: you're shown the Chinese meaning and
+  type the Japanese word on an underline input on the card itself. A
+  correct answer is judged as you type (kanji or kana both accepted,
+  hiragana/katakana interchangeable) and flips the card straight to the
+  analysis page with a success chime; a wrong attempt shakes and reddens
+  the input so you can retry in place. **提示** (first kana) and **跳过**
+  sit below the typing area — skipping flips to the correct answer, and
+  skipped or missed words come back once more at the end of the round.
+  Spelling counts toward 今日时长 only; it doesn't affect the memory
+  curve or the daily goal.
+- **已学词** — a plain list of everything you've studied in the current
   book (no flashcards), with each word's status （复习中 / 记忆中 / 已掌握）,
-  status filters, search, and pronunciation playback.
-- **已掌握** — the list of mastered words.
+  status filters (including 已掌握）, search, and pronunciation playback.
+- **错词本** — the words you've graded 不认识 / 模糊， sorted by total
+  error count, each showing how many times you missed it each way.
 
 ## How studying works
 
@@ -40,9 +51,10 @@ recordings for both the word and the example.
   accent, part of speech （自动词 / 他动词 etc.), meaning, and example
   sentence. The word's original recording auto-plays after the flip.
 - Grade each card with **不认识 / 模糊 / 认识 / 已掌握** (or swipe
-  left/right). 不认识 brings the word back later in the same session and
-  the next day, 模糊 schedules it about a day out, 认识 pushes it to
-  increasing 3/7/14/30-day intervals, and 已掌握 retires it.
+  left/right), each with its own short sound effect. 不认识 brings the
+  word back later in the same session and the next day, 模糊 schedules it
+  about a day out, 认识 pushes it to increasing 3/7/14/30-day intervals,
+  and 已掌握 retires it.
 - **Daily goal of genuinely new words** (default 20): if a new word turns
   out to be one you already know, marking it 已掌握 doesn't count toward
   the goal — a replacement new word is drawn automatically.
@@ -61,7 +73,8 @@ Saved server-side:
 
 ## Tech stack
 
-- React 19 + TypeScript client (`client/`), Tailwind CSS 4
+- React 19 + TypeScript client (`client/`), Tailwind CSS 4; Chinese text
+  is set in 思源黑体 (Source Han Sans, loaded as Noto Sans SC)
 - TypeScript server actions (`server/src/actions.ts`) with Drizzle ORM over
   SQLite; schema in `server/src/schema.ts`, migrations in `drizzle/`
 - Word catalogs are committed as data files — N3 in
