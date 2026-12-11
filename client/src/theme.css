@@ -1,13 +1,16 @@
-/* Web-font slot: uncomment the line below and put your font there. A web-font
-   @import must come before the Tailwind import — an @import placed after any
-   other rule is a build error, and it is reported against a line number in the
-   expanded Tailwind output, far past the end of this file, so the message
-   cannot point you at the mistake. */
-/* @import url('https://fonts.googleapis.com/css2?family=Your+Font:wght@400..700&display=swap'); */
+/* Chinese typeface: 思源黑体 (Source Han Sans SC). Loaded from Google
+   Fonts as Noto Sans SC — the same font family under Google's name —
+   in the four weights the UI uses; the browser only downloads the
+   unicode-range slices a page actually renders. A locally installed
+   Source Han Sans SC takes precedence via the font stack below.
+   Japanese words keep their serif stack (.jp-serif). */
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
 @theme {
+  --font-sans: "Source Han Sans SC", "Noto Sans SC", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
   --text-xs: 12px;
   --text-xs--line-height: 16px;
   --text-sm: 14px;
@@ -143,6 +146,11 @@
   --grade-mastered-ring: #7d92ff;
   --card-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
   --panel-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* All Chinese UI text in 思源黑体； buttons and inputs inherit it. */
+body {
+  font-family: var(--font-sans);
 }
 
 .jp-serif {
@@ -322,6 +330,37 @@
   }
   .card-face {
     transition: none;
+  }
+}
+
+/* 拼写练习 wrong answer: the underline input on the card shakes (and
+   turns red via its classes) instead of a feedback box appearing and
+   pushing the layout down. The class is removed on animationend and
+   re-added on the next wrong submit, so it can shake repeatedly. */
+@keyframes spelling-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-10px);
+  }
+  40% {
+    transform: translateX(10px);
+  }
+  60% {
+    transform: translateX(-6px);
+  }
+  80% {
+    transform: translateX(6px);
+  }
+}
+.spelling-shake {
+  animation: spelling-shake 0.4s ease-in-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spelling-shake {
+    animation: none;
   }
 }
 

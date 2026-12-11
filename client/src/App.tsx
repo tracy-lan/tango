@@ -9,9 +9,13 @@ import {
   ChevronRight,
   Dumbbell,
   Hand,
+  Keyboard,
+  Lightbulb,
+  NotebookPen,
   Play,
   Settings,
   Shuffle,
+  SkipForward,
   Volume2,
   X,
 } from "lucide-react";
@@ -32,7 +36,7 @@ const PARTITION_META: Record<PartitionKey, { title: string }> = {
   new: { title: "单词初记" },
   learning: { title: "强化复习" },
   // Words on the longer part of the memory curve. No home button opens
-  // this deck directly any more — 学过的词 lists everything studied
+  // this deck directly any more — 已学词 lists everything studied
   // instead — but 开始背词 still falls back to these cards once today's
   // new and trouble words are done.
   review: { title: "记忆回顾" },
@@ -177,6 +181,86 @@ function vibrateForGrade(grade: Grade) {
   }
 }
 
+/*
+ * Short synthesized UI sounds (WebAudio, no audio files): a bright
+ * two-note chime when a spelling answer is correct, and a distinct
+ * soft tone per flashcard grade button. The context is created and
+ * resumed inside user gestures (typing, tapping) so iOS allows it;
+ * primeSound() on input focus makes the later correct-answer chime
+ * instant. Volume is kept low so the tones sit under the word
+ * recordings that follow them.
+ */
+let soundContext: AudioContext | null = null;
+
+function primeSound() {
+  try {
+    if (!soundContext) {
+      const Ctor =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!Ctor) return;
+      soundContext = new Ctor();
+    }
+    if (soundContext.state === "suspended") void soundContext.resume();
+  } catch {
+    // Sound is a nicety; never let it break a study session.
+  }
+}
+
+function playTone(
+  frequency: number,
+  delaySeconds: number,
+  durationSeconds: number,
+  slideTo?: number,
+) {
+  try {
+    primeSound();
+    if (!soundContext) return;
+    const ctx = soundContext;
+    const start = ctx.currentTime + delaySeconds;
+    const oscillator = ctx.createOscillator();
+    const gain = ctx.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(frequency, start);
+    if (slideTo) {
+      oscillator.frequency.exponentialRampToValueAtTime(slideTo, start + durationSeconds);
+    }
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(0.14, start + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + durationSeconds);
+    oscillator.connect(gain).connect(ctx.destination);
+    oscillator.start(start);
+    oscillator.stop(start + durationSeconds + 0.05);
+  } catch {
+    // Ignore: a blocked audio context just means silence.
+  }
+}
+
+/** 答对了： a cheerful rising ding-ding (B5 -> E6). */
+function playCorrectSound() {
+  playTone(987.77, 0, 0.16);
+  playTone(1318.51, 0.11, 0.34);
+}
+
+/** One soft tone per flashcard grade, matching its meaning. */
+function playGradeSound(grade: Grade) {
+  if (grade === "unknown") {
+    // Low, gently descending — not a buzzer.
+    playTone(261.63, 0, 0.22, 196);
+  } else if (grade === "fuzzy") {
+    playTone(440, 0, 0.16);
+  } else if (grade === "known") {
+    playTone(659.25, 0, 0.14);
+    playTone(880, 0.09, 0.24);
+  } else {
+    // 已掌握： a brighter three-note arpeggio.
+    playTone(783.99, 0, 0.14);
+    playTone(1046.5, 0.08, 0.16);
+    playTone(1318.51, 0.16, 0.32);
+  }
+}
+
 function FreqChip({ book, freq }: { book: string; freq: string | null }) {
   if (!freq) return null;
   return (
@@ -189,9 +273,11 @@ function FreqChip({ book, freq }: { book: string; freq: string | null }) {
 type View =
   | { kind: "home" }
   | { kind: "deck"; partition: PartitionKey; autoStart?: boolean }
-  // Word lists, no flashcards: everything studied so far, or just the
-  // mastered words.
-  | { kind: "wordList"; list: "studied" | "mastered" };
+  // Word lists, no flashcards: everything studied so far, or the
+  // 错词本 (words graded 不认识/模糊 most often, worst first).
+  | { kind: "wordList"; list: "studied" | "mistakes" }
+  // 拼写练习： see the Chinese meaning, type the Japanese word.
+  | { kind: "spelling" };
 
 export function App() {
   const [today] = useState(todayKey);
@@ -262,6 +348,8 @@ export function App() {
           data={data}
           onBack={() => setView({ kind: "home" })}
         />
+      ) : view.kind === "spelling" ? (
+        <SpellingView data={data} today={today} onExit={() => setView({ kind: "home" })} />
       ) : (
         <HomeView data={data} today={today} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} />
       )}
@@ -287,8 +375,9 @@ function HomeView({
   // The two actions that matter on the front page: 开始背词 (today's new
   // words) and 复习 (words the user has been having trouble with —
   // 不认识/模糊 in 强化复习 plus reviews that are due). Below them, two
-  // smaller buttons open word lists (no flashcards): 学过的词 — every
-  // word studied so far — and 已掌握.
+  // smaller buttons open word lists (no flashcards): 已学词 — every
+  // word studied so far (已掌握 words are filterable inside it) — and
+  // 错词本， the words graded 不认识/模糊 most often.
   const newDeck = deckFor(data, "new");
   const troubleDeck = deckFor(data, "learning");
   const reviewDeck = deckFor(data, "review");
@@ -302,11 +391,20 @@ function HomeView({
       : startPartition === "learning"
         ? "今日新词已学完 · 先复习难记的词"
         : startPartition === "review"
-          ? "今日新词已学完 · 回顾学过的词"
+          ? "今日新词已学完 · 回顾已学词"
           : "暂时没有可学的单词";
   // Current vocabulary book progress: words already gone through are the
   // ones graded at least once （复习中 + 记忆中 + 已掌握）; words still
   // queued or pending in 单词初记 have not been gone through yet.
+  const mistakesCount = [
+    ...data.partitions.new,
+    ...data.partitions.learning,
+    ...data.partitions.review,
+    ...data.partitions.mastered,
+  ].filter((w) => w.unknownCount + w.fuzzyCount > 0).length;
+  // 拼写练习 draws on 已学词； before anything is studied it falls back
+  // to today's new words so the mode works from day one.
+  const spellingPool = spellingPoolFor(data);
   const currentBook = data.settings.currentBook;
   const wentThrough = data.learnedCount;
   const bookPct = data.total ? Math.round((wentThrough / data.total) * 1000) / 10 : 0;
@@ -383,7 +481,7 @@ function HomeView({
             <div className="my-3.5 border-t border-dashed border-[var(--border)]" />
             <dl className="flex items-start justify-between gap-2 px-2 text-center">
               <div className="whitespace-nowrap">
-                <dd className="text-[15px] font-semibold tabular-nums text-[var(--gold)]">
+                <dd className="text-[15px] font-semibold tabular-nums">
                   {data.today.newLearned}/{data.today.goal}
                 </dd>
                 <dt className="mt-0.5 text-xs text-[var(--dim)]">今日新学</dt>
@@ -468,15 +566,39 @@ function HomeView({
                 <ChevronRight size={22} aria-hidden="true" className="shrink-0 text-[var(--faint)]" />
               </button>
 
-              {/* Word lists, kept small and quiet — browsing, no
-                  flashcards: everything studied so far, and the words
-                  already mastered. */}
-              <div className="grid min-h-0 flex-1 grid-cols-2 gap-3">
+              {/* 拼写练习 (type the Japanese for a Chinese meaning) plus
+                  the two word lists, kept small and quiet below the
+                  flashcard actions. */}
+              <div className="grid min-h-0 flex-1 grid-cols-3 gap-3">
                 <button
                   type="button"
-                  aria-label={`学过的词，查看学过的所有单词，共 ${data.learnedCount} 词`}
+                  disabled={spellingPool.length === 0}
+                  aria-label={
+                    spellingPool.length === 0
+                      ? "拼写练习，暂时没有可练习的词"
+                      : `拼写练习，看中文写日语，共 ${spellingPool.length} 词可选`
+                  }
+                  onClick={() => onOpen({ kind: "spelling" })}
+                  className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-2 py-3 text-center shadow-[var(--panel-shadow)] transition-opacity disabled:opacity-45"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="flex h-10 w-10 items-center justify-center rounded-full"
+                    style={{
+                      backgroundColor: "var(--tile-mint)",
+                      color: "var(--tile-mint-text)",
+                    }}
+                  >
+                    <Keyboard size={20} aria-hidden="true" />
+                  </span>
+                  <span className="text-[16px] font-semibold leading-tight tracking-wide">拼写练习</span>
+                  <span className="text-[13px] text-[var(--dim)]">看中文写日语</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`已学词，查看已学的所有单词，共 ${data.learnedCount} 词`}
                   onClick={() => onOpen({ kind: "wordList", list: "studied" })}
-                  className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-3 py-3 text-center shadow-[var(--panel-shadow)]"
+                  className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-2 py-3 text-center shadow-[var(--panel-shadow)]"
                 >
                   <span
                     aria-hidden="true"
@@ -485,26 +607,27 @@ function HomeView({
                   >
                     <BookOpen size={20} aria-hidden="true" />
                   </span>
-                  <span className="text-[17px] font-semibold leading-tight tracking-wide">学过的词</span>
+                  <span className="text-[16px] font-semibold leading-tight tracking-wide">已学词</span>
                   <span className="text-sm tabular-nums text-[var(--dim)]">{data.learnedCount} 词</span>
                 </button>
                 <button
                   type="button"
-                  aria-label={`已掌握，${data.partitions.mastered.length} 词`}
-                  onClick={() => onOpen({ kind: "wordList", list: "mastered" })}
-                  className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-3 py-3 text-center shadow-[var(--panel-shadow)]"
+                  aria-label={`错词本，点过不认识或模糊的词，共 ${mistakesCount} 词，按出错次数排序`}
+                  onClick={() => onOpen({ kind: "wordList", list: "mistakes" })}
+                  className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-2 py-3 text-center shadow-[var(--panel-shadow)]"
                 >
                   <span
                     aria-hidden="true"
                     className="flex h-10 w-10 items-center justify-center rounded-full"
-                    style={{ backgroundColor: "#3ecf6f", color: "#06130a" }}
+                    style={{
+                      backgroundColor: "var(--tile-red)",
+                      color: "var(--grade-unknown-text)",
+                    }}
                   >
-                    <Check size={20} strokeWidth={3} aria-hidden="true" />
+                    <NotebookPen size={20} aria-hidden="true" />
                   </span>
-                  <span className="text-[17px] font-semibold leading-tight tracking-wide">已掌握</span>
-                  <span className="text-sm tabular-nums text-[var(--dim)]">
-                    {data.partitions.mastered.length} 词
-                  </span>
+                  <span className="text-[16px] font-semibold leading-tight tracking-wide">错词本</span>
+                  <span className="text-sm tabular-nums text-[var(--dim)]">{mistakesCount} 词</span>
                 </button>
               </div>
             </section>
@@ -860,7 +983,7 @@ function deckFor(data: Overview, partition: PartitionKey): Word[] {
 
 /* ------------------------------- Word lists ------------------------------- */
 
-// Where a studied word sits on the memory curve, as shown in 学过的词.
+// Where a studied word sits on the memory curve, as shown in 已学词.
 const STUDY_STATUS: Record<
   "learning" | "review" | "mastered",
   { label: string; chipClass: string }
@@ -882,36 +1005,52 @@ const STUDY_STATUS: Record<
 type StudyStatus = keyof typeof STUDY_STATUS;
 
 /*
- * A plain browsable list — no flashcards. 学过的词 shows everything
+ * A plain browsable list — no flashcards. 已学词 shows everything
  * studied in the current book so far （复习中 + 记忆中 + 已掌握， i.e.
- * every word graded at least once), filterable by status; 已掌握 shows
- * just the mastered words. Both are searchable, since the lists only
- * grow, and each row can play the word's recording.
+ * every word graded at least once), filterable by status — mastered
+ * words live there, so they need no separate entry. 错词本 shows every
+ * word ever graded 不认识 or 模糊， sorted by total misses （不认识 +
+ * 模糊） descending so the most-troublesome words come first, wherever
+ * they sit on the memory curve now. Both are searchable, since the
+ * lists only grow, and each row can play the word's recording.
  */
 function WordListView({
   list,
   data,
   onBack,
 }: {
-  list: "studied" | "mastered";
+  list: "studied" | "mistakes";
   data: Overview;
   onBack: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StudyStatus | "all">("all");
   const isStudied = list === "studied";
-  const title = isStudied ? "学过的词" : "已掌握";
-  const allWords = useMemo<Word[]>(
-    () =>
-      isStudied
-        ? [
-            ...data.partitions.learning,
-            ...data.partitions.review,
-            ...data.partitions.mastered,
-          ]
-        : data.partitions.mastered,
-    [data, isStudied],
-  );
+  const title = isStudied ? "已学词" : "错词本";
+  const allWords = useMemo<Word[]>(() => {
+    if (isStudied) {
+      return [
+        ...data.partitions.learning,
+        ...data.partitions.review,
+        ...data.partitions.mastered,
+      ];
+    }
+    // 错词本： every word missed at least once, most misses first;
+    // ties break toward more 不认识， then book order.
+    return [
+      ...data.partitions.new,
+      ...data.partitions.learning,
+      ...data.partitions.review,
+      ...data.partitions.mastered,
+    ]
+      .filter((w) => w.unknownCount + w.fuzzyCount > 0)
+      .sort(
+        (a, b) =>
+          b.unknownCount + b.fuzzyCount - (a.unknownCount + a.fuzzyCount) ||
+          b.unknownCount - a.unknownCount ||
+          a.id - b.id,
+      );
+  }, [data, isStudied]);
   const statusCounts = useMemo(() => {
     const counts: Record<StudyStatus, number> = { learning: 0, review: 0, mastered: 0 };
     for (const w of allWords) {
@@ -962,15 +1101,15 @@ function WordListView({
           <p className="mt-16 text-center leading-relaxed text-[var(--dim)]">
             {isStudied ? (
               <>
-                还没有学过的单词。
+                还没有已学词。
                 <br />
-                点「开始背词」学完一组，这里就会列出学过的每个词。
+                点「开始背词」学完一组，这里就会列出每个已学词。
               </>
             ) : (
               <>
-                还没有已掌握的单词。
+                还没有错词。
                 <br />
-                在卡片下方点「已掌握」，单词就会移到这里。
+                背词时点过「不认识」或「模糊」的词会出现在这里，出错越多的排越靠前。
               </>
             )}
           </p>
@@ -984,6 +1123,11 @@ function WordListView({
               placeholder="搜索汉字、假名、罗马音或释义"
               className="mt-5 w-full rounded-full bg-[var(--surface)] px-5 py-3 text-[15px] text-[var(--text)] shadow-[var(--panel-shadow)] outline-none placeholder:text-[var(--faint)]"
             />
+            {!isStudied && (
+              <p className="mt-3.5 text-sm text-[var(--dim)]">
+                按出错次数从多到少排序（不认识 + 模糊）
+              </p>
+            )}
             {isStudied && (
               <div className="mt-3.5 flex flex-wrap gap-2" role="group" aria-label="按状态筛选">
                 {filterOptions.map((option) => {
@@ -1029,7 +1173,13 @@ function WordListView({
                         </span>
                         <span className="line-clamp-2 text-[15px] leading-snug">{w.meaningZh}</span>
                         <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          {isStudied && status && (
+                          {!isStudied && (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--tile-red)] px-2 py-0.5 text-[11px] font-medium leading-4 tabular-nums text-[var(--grade-unknown-text)]">
+                              出错 {w.unknownCount + w.fuzzyCount} 次 · 不认识 {w.unknownCount} · 模糊{" "}
+                              {w.fuzzyCount}
+                            </span>
+                          )}
+                          {status && (
                             <span
                               className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 ${status.chipClass}`}
                             >
@@ -1055,6 +1205,694 @@ function WordListView({
           </>
         )}
       </main>
+    </div>
+  );
+}
+
+/* ------------------------------ 拼写练习 ------------------------------ */
+
+// Words the spelling practice can draw on: everything studied so far
+// （复习中 + 记忆中 + 已掌握）; before anything is studied, today's new
+// words, so the mode is usable from the first day.
+function spellingPoolFor(data: Overview): Word[] {
+  const studied = [
+    ...data.partitions.learning,
+    ...data.partitions.review,
+    ...data.partitions.mastered,
+  ];
+  return studied.length > 0 ? studied : data.partitions.new;
+}
+
+const SPELLING_ROUND_SIZE = 20;
+
+// Compare typed Japanese leniently about form, strictly about the word:
+// whitespace and separators are ignored, and katakana typed for a
+// hiragana reading (or vice versa) still counts.
+function normalizeJapanese(text: string): string {
+  return text
+    .trim()
+    .replace(/[\s　・〜～~]/g, "")
+    .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+}
+
+function shuffleWords(words: Word[]): Word[] {
+  const shuffled = [...words];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const a = shuffled[i];
+    const b = shuffled[j];
+    if (a != null && b != null) {
+      shuffled[i] = b;
+      shuffled[j] = a;
+    }
+  }
+  return shuffled;
+}
+
+/*
+ * 拼写练习： the reverse of a flashcard — the Chinese meaning is shown
+ * on the card front and the user types the Japanese word (kanji or
+ * kana) on an underline input that sits directly on the card. Nothing
+ * pops in or out, so the layout never shifts: the hint and the
+ * wrong-answer message live in fixed-height slots, and the footer
+ * control keeps the same height in every state. 提示 and 跳过 sit on
+ * the card front itself, directly below the typing line, so they
+ * stay reachable while the keyboard is up, instead of below the
+ * card where the keyboard covers them.
+ *
+ *   答对 -> checked live as the user types: the moment the input
+ *           matches (kanji or kana), a correct-answer chime plays
+ *           and the card flips straight to the 解析 back (kanji,
+ *           reading, accent/词性， meaning, example), like a
+ *           flashcard. No submit button to press.
+ *   答错 -> pressing Enter on a wrong answer shakes the input line
+ *           and turns it red; the user stays on the front and tries
+ *           again. The first attempt is what counts, and a word
+ *           missed once comes back at the end of the round.
+ *   跳过 -> flips to the 解析 back showing the correct answer, and
+ *           the word appears again at the end of this round (once —
+ *           skipping it again there finishes it, so a round always
+ *           ends).
+ *
+ * Pure practice: it records study time but never grades words, so the
+ * memory curve, partitions and daily quota are untouched.
+ */
+function SpellingView({
+  data,
+  today,
+  onExit,
+}: {
+  data: Overview;
+  today: string;
+  onExit: () => void;
+}) {
+  const queryClient = useQueryClient();
+  // Snapshot the pool on entry so overview refetches mid-round (study
+  // time flushes) never reshuffle the questions.
+  const [pool] = useState<Word[]>(() => spellingPoolFor(data));
+  const [queue, setQueue] = useState<Word[]>(() =>
+    shuffleWords(pool).slice(0, SPELLING_ROUND_SIZE),
+  );
+  const [doneCount, setDoneCount] = useState(0);
+  const [input, setInput] = useState("");
+  // Non-null once the card has flipped to the 解析 back.
+  const [revealedOutcome, setRevealedOutcome] = useState<"correct" | "skipped" | null>(null);
+  const [hintShown, setHintShown] = useState(false);
+  // Red input line after a wrong (or empty) submit; cleared on typing.
+  const [inputWrong, setInputWrong] = useState(false);
+  const [shaking, setShaking] = useState(false);
+  // Message under the input line （不对，再试一次 / 先输入日语）; its slot
+  // is fixed-height, so showing it never pushes anything down.
+  const [message, setMessage] = useState<string | null>(null);
+  // Flip mechanics shared with the flashcard deck: .flipping hides the
+  // card shadow and shows the thickness edges mid-turn; resetting to
+  // the next question's front is instant, with no reverse-flip flash.
+  const [flipping, setFlipping] = useState(false);
+  const [flipInstant, setFlipInstant] = useState(true);
+  // First-attempt results, by word id, for the score and the summary.
+  const [firstResults, setFirstResults] = useState<Map<number, boolean>>(new Map());
+  const retriedRef = useRef<Set<number>>(new Set());
+  const inputRef = useRef<HTMLInputElement>(null);
+  const flipTimer = useRef<number | null>(null);
+
+  const current = queue[0];
+  const currentId = current?.id;
+  const finished = current == null;
+  const sessionTotal = doneCount + queue.length;
+  const correctCount = [...firstResults.values()].filter(Boolean).length;
+  const wrongWords = pool.filter((w) => firstResults.get(w.id) === false);
+  // Whether this appearance sends the word to the end of the round:
+  // skipped, or missed on the first attempt, and not already retried.
+  const willReappear =
+    current != null &&
+    !retriedRef.current.has(current.id) &&
+    (revealedOutcome === "skipped" || firstResults.get(current.id) === false);
+
+  const record = useMutation({
+    mutationFn: async (seconds: number) => api.recordStudy({ today, seconds }),
+    onError: () => {},
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["overview", today] }),
+  });
+  const recordRef = useRef(record.mutate);
+  recordRef.current = record.mutate;
+
+  // Study time counts toward 今日时长， flushed like a flashcard session.
+  useEffect(() => {
+    const startedAt = Date.now();
+    let flushed = 0;
+    const tick = window.setInterval(() => {
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      if (secs - flushed >= 15) {
+        recordRef.current(secs - flushed);
+        flushed = secs;
+      }
+    }, 1000);
+    return () => {
+      window.clearInterval(tick);
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      if (secs - flushed > 0) recordRef.current(secs - flushed);
+    };
+  }, []);
+
+  // Preload this round's recordings so the answer can play at once.
+  useEffect(() => {
+    preloadAudio(queue.map((w) => w.audioFile));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Example-sentence audio loads as each question becomes current.
+  useEffect(() => {
+    if (current?.exampleAudioFile) preloadAudio([current.exampleAudioFile]);
+  }, [current]);
+
+  useEffect(
+    () => () => {
+      if (flipTimer.current) window.clearTimeout(flipTimer.current);
+    },
+    [],
+  );
+
+  // The first card starts on its front without animating in.
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() =>
+      window.requestAnimationFrame(() => setFlipInstant(false)),
+    );
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  // Focus the input line for each new question. Once flipped, the
+  // input is blurred (see reveal) so the keyboard drops away and the
+  // 解析 back is fully visible.
+  useEffect(() => {
+    if (!revealedOutcome && currentId != null) inputRef.current?.focus();
+  }, [currentId, revealedOutcome]);
+
+  const judge = (word: Word, typed: string): boolean => {
+    const answer = normalizeJapanese(typed);
+    if (!answer) return false;
+    // Another studied word with the identical Chinese meaning is an
+    // equally correct translation, so accept it too.
+    return pool
+      .filter((w) => w.meaningZh === word.meaningZh)
+      .some(
+        (w) =>
+          answer === normalizeJapanese(w.kanji) || answer === normalizeJapanese(w.kana),
+      );
+  };
+
+  const recordFirst = (word: Word, correct: boolean) => {
+    if (!firstResults.has(word.id)) {
+      setFirstResults((m) => new Map(m).set(word.id, correct));
+    }
+  };
+
+  const triggerShake = () => {
+    // Drop the class for a frame so a repeat wrong answer shakes again.
+    setShaking(false);
+    window.requestAnimationFrame(() => setShaking(true));
+  };
+
+  // Flip to the 解析 back and play the word's recording once the card
+  // settles (0.7s, matching .card-flip), as in the flashcard deck.
+  const reveal = (outcome: "correct" | "skipped") => {
+    if (!current) return;
+    const word = current;
+    setRevealedOutcome(outcome);
+    setMessage(null);
+    setInputWrong(false);
+    setShaking(false);
+    if (outcome === "correct") playCorrectSound();
+    vibrateForGrade(outcome === "correct" ? "known" : "unknown");
+    inputRef.current?.blur();
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (flipTimer.current) window.clearTimeout(flipTimer.current);
+    if (reduced) {
+      playWordAudio(word);
+      return;
+    }
+    setFlipping(true);
+    flipTimer.current = window.setTimeout(() => {
+      setFlipping(false);
+      playWordAudio(word);
+    }, 700);
+  };
+
+  // Live checking: as soon as what is typed matches the answer, the
+  // card flips to the 解析 back with the correct-answer chime — no
+  // submit press needed. Exact match only, so it can never fire
+  // early on a half-typed word.
+  const handleInputChange = (value: string) => {
+    setInput(value);
+    if (inputWrong) setInputWrong(false);
+    if (message) setMessage(null);
+    if (current && !revealedOutcome && judge(current, value)) {
+      recordFirst(current, true);
+      reveal("correct");
+    }
+  };
+
+  // Enter still checks a wrong (or empty) answer for shake feedback,
+  // and moves to the next question once the card has flipped.
+  const submit = () => {
+    if (!current) return;
+    if (revealedOutcome) {
+      next();
+      return;
+    }
+    if (!input.trim()) {
+      setInputWrong(true);
+      setMessage("先输入日语");
+      triggerShake();
+      inputRef.current?.focus();
+      return;
+    }
+    if (judge(current, input)) {
+      recordFirst(current, true);
+      reveal("correct");
+    } else {
+      // Wrong: shake + red (text and line), stay on the front, try
+      // again. No select-all: the selection highlight would hide the
+      // red text the user asked for.
+      recordFirst(current, false);
+      setInputWrong(true);
+      setMessage("不对，再试一次");
+      vibrateForGrade("unknown");
+      triggerShake();
+      inputRef.current?.focus();
+    }
+  };
+
+  const skip = () => {
+    if (!current || revealedOutcome) return;
+    recordFirst(current, false);
+    reveal("skipped");
+  };
+
+  const next = () => {
+    if (!current || !revealedOutcome) return;
+    const missed = willReappear;
+    if (missed) retriedRef.current.add(current.id);
+    if (flipTimer.current) window.clearTimeout(flipTimer.current);
+    setFlipping(false);
+    // Instant reset to the next question's front — no reverse flip.
+    setFlipInstant(true);
+    setQueue((q) => {
+      const [, ...rest] = q;
+      return missed ? [...rest, current] : rest;
+    });
+    setDoneCount((c) => c + 1);
+    setInput("");
+    setRevealedOutcome(null);
+    setHintShown(false);
+    setInputWrong(false);
+    setShaking(false);
+    setMessage(null);
+    window.requestAnimationFrame(() =>
+      window.requestAnimationFrame(() => setFlipInstant(false)),
+    );
+  };
+
+  const restart = () => {
+    retriedRef.current = new Set();
+    setFirstResults(new Map());
+    setDoneCount(0);
+    setInput("");
+    setRevealedOutcome(null);
+    setHintShown(false);
+    setInputWrong(false);
+    setShaking(false);
+    setMessage(null);
+    setFlipping(false);
+    setFlipInstant(true);
+    const round = shuffleWords(pool).slice(0, SPELLING_ROUND_SIZE);
+    setQueue(round);
+    preloadAudio(round.map((w) => w.audioFile));
+    window.requestAnimationFrame(() =>
+      window.requestAnimationFrame(() => setFlipInstant(false)),
+    );
+  };
+
+  const chipLabel = current
+    ? `拼写练习${current.freq ? ` · ${current.book} ${current.freq}` : ""}`
+    : "拼写练习";
+
+  return (
+    <div className="relative bg-[var(--bg)] text-[var(--text)]">
+      <OneScreen>
+        <header className="px-5 pb-1 pt-safe">
+          <div className="relative flex items-center justify-between pt-2">
+            <button
+              type="button"
+              onClick={onExit}
+              aria-label="结束拼写练习"
+              className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
+            >
+              <X size={26} strokeWidth={2.2} />
+            </button>
+            <p
+              className="text-[19px] font-bold tabular-nums tracking-wide text-[var(--text)]"
+              aria-label={`拼写练习，已完成 ${doneCount} / ${sessionTotal}，答对 ${correctCount}`}
+            >
+              {doneCount} / {sessionTotal}
+            </p>
+            <span className="flex h-10 w-10 items-center justify-center" aria-hidden="true" />
+          </div>
+          <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
+            <div
+              className="h-full rounded-full bg-[#3d5afe] transition-all duration-300"
+              style={{
+                width: `${sessionTotal ? Math.min(100, (doneCount / sessionTotal) * 100) : 0}%`,
+              }}
+            />
+          </div>
+        </header>
+
+        <OneScreen.Fill scroll={finished}>
+          {finished ? (
+            <div className="flex min-h-full flex-col items-center justify-center px-8 py-8 text-center">
+              <p className="text-2xl font-bold text-[var(--text)]">这一轮拼写完成了</p>
+              <p className="mt-4 text-lg tabular-nums text-[var(--dim)]">
+                答对{" "}
+                <span className="font-bold text-[var(--tile-mint-text)]">{correctCount}</span>
+                {" / "}
+                {firstResults.size} 词
+                {firstResults.size > 0 &&
+                  `（${Math.round((correctCount / firstResults.size) * 100)}%）`}
+              </p>
+              {wrongWords.length > 0 && (
+                <div className="mt-7 w-full max-w-md text-left">
+                  <p className="text-sm font-medium text-[var(--dim)]">这轮没拼对的词</p>
+                  <ul className="mt-2 divide-y divide-[var(--border)]">
+                    {wrongWords.map((w) => (
+                      <li key={w.id} className="flex items-center gap-3 py-2.5">
+                        <span className="jp-serif w-24 shrink-0 text-xl leading-snug">
+                          {w.kanji}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm text-[var(--dim)]">
+                            {w.kana} · {w.romaji}
+                          </span>
+                          <span className="line-clamp-2 text-[15px] leading-snug">
+                            {w.meaningZh}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`朗读 ${w.kana}`}
+                          onClick={() => playWordAudio(w)}
+                          className="shrink-0 rounded-full bg-[var(--surface)] p-2.5 text-[var(--dim)]"
+                        >
+                          <Volume2 size={18} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={restart}
+                className="mt-8 h-14 w-full max-w-md rounded-full bg-[#3d5afe] text-lg font-semibold text-white"
+              >
+                再练一轮
+              </button>
+              <button
+                type="button"
+                onClick={onExit}
+                className="mt-3 h-14 w-full max-w-md rounded-full bg-[var(--surface)] text-lg font-semibold text-[var(--text)] shadow-[var(--panel-shadow)]"
+              >
+                返回首页
+              </button>
+            </div>
+          ) : (
+            <form
+              className="flex h-full flex-col px-5 py-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submit();
+              }}
+            >
+              {/* The flipping card. touch-action/cursor override the
+                  deck's drag styling: this card is typed on, not
+                  dragged, and its back scrolls when the 解析 is long. */}
+              <div
+                className={`study-card relative min-h-0 flex-1 ${revealedOutcome ? "flipped" : ""} ${flipping ? "flipping" : ""}`}
+                style={{ touchAction: "auto", cursor: "default" }}
+                aria-label={
+                  revealedOutcome
+                    ? `${current.kanji}，${current.meaningZh}`
+                    : `拼写题目，${current.meaningZh}`
+                }
+              >
+                <div className={`card-flip ${flipInstant ? "card-flip-instant" : ""}`}>
+                  {/* Front: Chinese meaning + the underline input,
+                      right on the card. */}
+                  <section
+                    aria-hidden={revealedOutcome != null}
+                    className={`card-face card-face-front absolute inset-0 overflow-y-auto rounded-[32px] bg-[var(--surface)] ${revealedOutcome ? "card-face-off pointer-events-none" : ""}`}
+                  >
+                    <div className="flex min-h-full flex-col px-5 pb-6 pt-5">
+                      <div className="flex h-10 items-start justify-center">
+                        <span className="mt-1 truncate rounded-full bg-[var(--chip)] px-3.5 py-1 text-sm font-medium text-[var(--text-2)]">
+                          {chipLabel}
+                        </span>
+                      </div>
+                      <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
+                        <p className="text-sm text-[var(--dim)]">根据中文，写出日语</p>
+                        <p className="mt-2 max-w-md text-[26px] font-semibold leading-snug text-[var(--text)]">
+                          {current.meaningZh}
+                        </p>
+                        <p className="mt-3 h-5 text-[13px] leading-5 tracking-wide text-[var(--dim)]">
+                          {current.pos}
+                        </p>
+                        {/* Fixed-height hint slot: showing the hint
+                            never pushes the input line down. */}
+                        <p
+                          role="status"
+                          className="jp-serif mt-4 h-7 text-lg leading-7 text-[var(--tile-amber-text)]"
+                        >
+                          {hintShown && !revealedOutcome
+                            ? `提示：「${current.kana.charAt(0)}」开头 · 共 ${current.kana.length} 个假名`
+                            : ""}
+                        </p>
+                        <div
+                          className={`mt-1 w-full max-w-[320px] ${shaking ? "spelling-shake" : ""}`}
+                          onAnimationEnd={() => setShaking(false)}
+                        >
+                          <label htmlFor="spelling-input" className="sr-only">
+                            输入日语翻译
+                          </label>
+                          <input
+                            id="spelling-input"
+                            ref={inputRef}
+                            type="text"
+                            lang="ja"
+                            value={input}
+                            disabled={revealedOutcome != null}
+                            tabIndex={revealedOutcome ? -1 : 0}
+                            onFocus={primeSound}
+                            onChange={(e) => handleInputChange(e.target.value)}
+                            placeholder="输入汉字或假名"
+                            autoComplete="off"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            enterKeyHint={revealedOutcome ? "next" : "done"}
+                            aria-invalid={inputWrong}
+                            className={`jp-serif w-full rounded-none border-0 border-b-2 bg-transparent px-2 py-2 text-center text-[28px] leading-tight outline-none transition-colors placeholder:text-[17px] placeholder:text-[var(--faint)] ${
+                              inputWrong
+                                ? "border-[#e5484d] text-[#e5484d]"
+                                : "border-[var(--border)] text-[var(--text)] focus:border-[#3d5afe]"
+                            }`}
+                          />
+                        </div>
+                        {/* 提示 / 跳过 directly below the typing line,
+                            on the card itself: visible and tappable
+                            while typing, no need to dismiss the
+                            keyboard first. */}
+                        <div className="mt-4 flex items-center justify-center gap-3">
+                          <button
+                            type="button"
+                            disabled={hintShown}
+                            tabIndex={revealedOutcome ? -1 : 0}
+                            aria-label="显示提示，第一个假名"
+                            onClick={() => {
+                              setHintShown(true);
+                              inputRef.current?.focus();
+                            }}
+                            className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)] disabled:opacity-40"
+                          >
+                            <Lightbulb size={16} aria-hidden="true" />
+                            提示
+                          </button>
+                          <button
+                            type="button"
+                            tabIndex={revealedOutcome ? -1 : 0}
+                            aria-label="跳过，看正确答案，这个词本轮末尾还会再出现"
+                            onClick={skip}
+                            className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
+                          >
+                            <SkipForward size={16} aria-hidden="true" />
+                            跳过
+                          </button>
+                        </div>
+                        {/* Fixed-height message slot, same reason. */}
+                        <p
+                          role="status"
+                          className="mt-2.5 h-6 text-[15px] font-medium leading-6 text-[#e5484d]"
+                        >
+                          {message ?? ""}
+                        </p>
+                      </div>
+                    </div>
+                  </section>
+                  {/* Card thickness edges, visible only mid-flip. */}
+                  <div aria-hidden="true" className="card-edge card-edge-left" />
+                  <div aria-hidden="true" className="card-edge card-edge-right" />
+                  {/* Back: the 解析 page, laid out like the flashcard
+                      back — kanji, pronunciation on its own line,
+                      音调/词性 below it, meaning, then the example. */}
+                  <section
+                    aria-hidden={revealedOutcome == null}
+                    className={`card-face card-face-back absolute inset-0 overflow-y-auto rounded-[32px] bg-[var(--surface)] ${revealedOutcome ? "" : "card-face-off pointer-events-none"}`}
+                  >
+                    <div className="absolute inset-x-0 top-0 flex items-start justify-between px-5 pt-5">
+                      <span className="flex h-10 w-10" aria-hidden="true" />
+                      <span className="mt-1 rounded-full bg-[var(--chip)] px-3.5 py-1 text-sm font-medium text-[var(--text-2)]">
+                        {chipLabel}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`朗读 ${current.kana}`}
+                        tabIndex={revealedOutcome ? 0 : -1}
+                        onClick={() => playWordAudio(current)}
+                        className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
+                      >
+                        <Volume2 size={24} aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div className="flex min-h-full flex-col px-7 pb-6 pt-14">
+                      <div className="mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center py-2 text-center">
+                        <p
+                          role="status"
+                          className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-[15px] font-bold ${
+                            revealedOutcome === "correct"
+                              ? "bg-[var(--tile-mint)] text-[var(--tile-mint-text)]"
+                              : "bg-[var(--tile-amber)] text-[var(--tile-amber-text)]"
+                          }`}
+                        >
+                          {revealedOutcome === "correct" ? (
+                            <>
+                              <Check size={18} strokeWidth={3} aria-hidden="true" /> 答对了
+                            </>
+                          ) : (
+                            "正确答案"
+                          )}
+                        </p>
+                        <p
+                          className="jp-serif mt-4 whitespace-nowrap leading-tight text-[var(--text)]"
+                          style={{
+                            fontSize:
+                              current.kanji.length > 5
+                                ? 30
+                                : current.kanji.length > 4
+                                  ? 34
+                                  : current.kanji.length > 3
+                                    ? 40
+                                    : 46,
+                          }}
+                        >
+                          {current.kanji}
+                        </p>
+                        <p className="mt-2.5 text-[17px] font-medium leading-snug tracking-wide text-[var(--text-2)]">
+                          {current.kana}
+                          <span className="ml-2.5 text-[15px] font-normal text-[var(--dim)]">
+                            {current.romaji}
+                          </span>
+                        </p>
+                        {(current.accent || current.pos) && (
+                          <p className="mt-1.5 text-[13px] leading-snug tracking-wide text-[var(--dim)]">
+                            {current.accent && <span>音调 {current.accent}</span>}
+                            {current.accent && current.pos && <span> · </span>}
+                            {current.pos && <span>{current.pos}</span>}
+                          </p>
+                        )}
+                        <p className="mt-3.5 text-lg font-medium leading-relaxed text-[var(--text)]">
+                          {current.meaningZh}
+                        </p>
+                        {revealedOutcome === "skipped" && input.trim() && (
+                          <p className="mt-2 text-sm text-[var(--dim)]">
+                            你写的：<span className="jp-serif">{input.trim()}</span>
+                          </p>
+                        )}
+                        <div className="mt-5 w-full border-t border-[var(--border)] pt-4">
+                          <div className="flex items-center justify-center gap-1">
+                            <span className="text-xs font-medium tracking-[0.2em] text-[var(--faint)]">
+                              例句
+                            </span>
+                            <button
+                              type="button"
+                              tabIndex={revealedOutcome ? 0 : -1}
+                              aria-label="朗读例句"
+                              onClick={() => playExampleAudio(current)}
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-2)]"
+                            >
+                              <Volume2 size={18} aria-hidden="true" />
+                            </button>
+                          </div>
+                          <p className="jp-serif mt-2 text-center text-[15px] leading-[1.75] text-[var(--text-2)]">
+                            {current.exampleJa}
+                          </p>
+                          <p className="mt-1.5 text-center text-sm leading-relaxed text-[var(--dim)]">
+                            {current.exampleZh}
+                          </p>
+                        </div>
+                      </div>
+                      {/* Fixed-height slot on the card back, so the
+                          note never shifts the 解析 layout. */}
+                      <p
+                        role="status"
+                        className="h-6 pt-2 text-center text-sm font-medium leading-6 text-[var(--dim)]"
+                      >
+                        {willReappear ? "这个词本轮末尾还会再出现一次" : ""}
+                      </p>
+                      <p className="pt-1 text-center text-[11px] text-[var(--faint)]">
+                        No.{current.id}
+                      </p>
+                    </div>
+                  </section>
+                </div>
+              </div>
+
+              {/* Footer keeps the same height in every state, so
+                  flipping never moves the card. 提示 / 跳过 live on
+                  the card front below the typing line, not down here. */}
+              <div className="shrink-0 pt-4">
+                {revealedOutcome ? (
+                  <button
+                    type="submit"
+                    aria-label="下一题"
+                    className="h-14 w-full rounded-full bg-[#3d5afe] text-lg font-semibold text-white"
+                  >
+                    下一题
+                  </button>
+                ) : (
+                  // No submit button: a correct answer flips the card
+                  // by itself. This slot keeps the footer height (and
+                  // says so); Enter checks a wrong answer.
+                  <p
+                    role="status"
+                    className="flex h-14 w-full items-center justify-center rounded-full bg-[var(--surface-2)] text-[15px] font-medium text-[var(--dim)]"
+                  >
+                    输入正确，自动翻牌
+                  </p>
+                )}
+              </div>
+            </form>
+          )}
+        </OneScreen.Fill>
+        <div className="pb-safe" />
+      </OneScreen>
     </div>
   );
 }
@@ -1130,7 +1968,7 @@ const GRADE_SEGMENTS: {
     grade: "mastered",
     label: "已掌握",
     hint: "不再出现",
-    aria: "已掌握（移入已掌握分区，不再出现；新词会自动补充一个）",
+    aria: "已掌握（不再出现；新词会自动补充一个）",
     pressedClass:
       "bg-[var(--grade-mastered-bg)] font-bold text-[var(--grade-mastered-text)] shadow-[inset_0_0_0_3px_var(--grade-mastered-ring)]",
   },
@@ -1477,11 +2315,12 @@ function DeckView({
     [currentId, grade, partition, quotaCount, data.today.goal],
   );
 
-  // Tapping a grade segment vibrates and outlines it in colour first,
-  // then advances.
+  // Tapping a grade segment plays its tone, vibrates and outlines it
+  // in colour first, then advances.
   const handleGradeTap = useCallback(
     (g: Grade) => {
       if (currentId == null || busyRef.current || pressedGrade != null) return;
+      playGradeSound(g);
       vibrateForGrade(g);
       setPressedGrade(g);
       gradeTimer.current = window.setTimeout(() => doGrade(g), 380);
@@ -1535,6 +2374,7 @@ function DeckView({
     dragStart.current = null;
     if (Math.abs(dx) >= 72 && Math.abs(dx) > Math.abs(dy)) {
       const g = dx > 0 ? "known" : "unknown";
+      playGradeSound(g);
       vibrateForGrade(g);
       doGrade(g);
     } else {
