@@ -1,0 +1,1949 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { OneScreen } from "@hatch/space-sdk/client";
+import {
+  ArrowLeftRight,
+  BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Dumbbell,
+  Hand,
+  Play,
+  Settings,
+  Shuffle,
+  Volume2,
+  X,
+} from "lucide-react";
+import { api, type ApiResponse } from "./api";
+
+type Overview = ApiResponse<typeof api, "getOverview">;
+type Word = Overview["partitions"]["new"][number];
+type PartitionKey = "new" | "learning" | "review";
+type Grade = "unknown" | "fuzzy" | "known" | "mastered";
+type Appearance = "light" | "dark";
+
+const DAILY_GOAL_OPTIONS = [5, 10, 15, 20, 30, 40, 50] as const;
+const COUNTDOWN_OPTIONS = [0, 3, 5, 8, 10] as const;
+type DailyGoal = (typeof DAILY_GOAL_OPTIONS)[number];
+type CountdownSeconds = (typeof COUNTDOWN_OPTIONS)[number];
+
+const PARTITION_META: Record<PartitionKey, { title: string }> = {
+  new: { title: "单词初记" },
+  learning: { title: "强化复习" },
+  // Words on the longer part of the memory curve. No home button opens
+  // this deck directly any more — 学过的词 lists everything studied
+  // instead — but 开始背词 still falls back to these cards once today's
+  // new and trouble words are done.
+  review: { title: "记忆回顾" },
+};
+
+function todayKey(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.round(totalSeconds));
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return `${m}' ${String(rest).padStart(2, "0")}"`;
+}
+
+function speakJapanese(text: string) {
+  try {
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    synth.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = "ja-JP";
+    utter.rate = 0.85;
+    const voice = synth.getVoices().find((v) => v.lang.toLowerCase().startsWith("ja"));
+    if (voice) utter.voice = voice;
+    synth.speak(utter);
+  } catch {
+    // Speech is a nicety; never let it break a study session.
+  }
+}
+
+/*
+ * Original deck recordings, loaded lazily. Audio files live in the source
+ * repo (5mdld/anki-jlpt-decks, deck-source/medias/) and are fetched on
+ * demand through the jsDelivr CDN (GitHub raw as fallback) — never bundled
+ * or preloaded for the whole N3 set. A study session preloads only its own
+ * cards' word audio in the background; example audio loads as each card
+ * becomes current. Loaded files are kept in the Cache Storage API (plus an
+ * in-memory object-URL map) so repeats and later sessions play instantly.
+ * If a recording is missing or fails, pronunciation falls back to Japanese
+ * text-to-speech.
+ */
+const AUDIO_BASES = [
+  "https://cdn.jsdelivr.net/gh/5mdld/anki-jlpt-decks@main/deck-source/medias/",
+  "https://raw.githubusercontent.com/5mdld/anki-jlpt-decks/main/deck-source/medias/",
+];
+const AUDIO_CACHE = "jlpt-n3-audio-v1";
+const audioObjectUrls = new Map<string, Promise<string | null>>();
+let currentAudio: HTMLAudioElement | null = null;
+
+function loadAudio(file: string): Promise<string | null> {
+  const existing = audioObjectUrls.get(file);
+  if (existing) return existing;
+  const promise = (async (): Promise<string | null> => {
+    for (const base of AUDIO_BASES) {
+      const url = base + encodeURIComponent(file);
+      try {
+        if ("caches" in window) {
+          const cache = await caches.open(AUDIO_CACHE);
+          const hit = await cache.match(url);
+          if (hit) return URL.createObjectURL(await hit.blob());
+          const res = await fetch(url);
+          if (!res.ok) continue;
+          await cache.put(url, res.clone());
+          return URL.createObjectURL(await res.blob());
+        }
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        return URL.createObjectURL(await res.blob());
+      } catch {
+        // Try the next base, then fall back to text-to-speech.
+      }
+    }
+    return null;
+  })();
+  audioObjectUrls.set(file, promise);
+  // A failed load may succeed later (e.g. back online); don't cache failure.
+  void promise.then((url) => {
+    if (!url) audioObjectUrls.delete(file);
+  });
+  return promise;
+}
+
+/** Background-preload a session's audio files, a few at a time. */
+function preloadAudio(files: (string | null | undefined)[]) {
+  const queue = [...new Set(files.filter((f): f is string => Boolean(f)))].filter(
+    (f) => !audioObjectUrls.has(f),
+  );
+  let index = 0;
+  const worker = async () => {
+    while (index < queue.length) {
+      const file = queue[index];
+      index += 1;
+      if (file) await loadAudio(file);
+    }
+  };
+  for (let i = 0; i < Math.min(4, queue.length); i++) void worker();
+}
+
+async function playRecording(file: string | null, fallbackText: string) {
+  if (file) {
+    const url = await loadAudio(file);
+    if (url) {
+      try {
+        currentAudio?.pause();
+        const audio = new Audio(url);
+        currentAudio = audio;
+        await audio.play();
+        return;
+      } catch {
+        // Fall through to text-to-speech.
+      }
+    }
+  }
+  speakJapanese(fallbackText);
+}
+
+function playWordAudio(word: Word) {
+  void playRecording(word.audioFile, word.kana);
+}
+
+function playExampleAudio(word: Word) {
+  void playRecording(word.exampleAudioFile, word.exampleJa);
+}
+
+/*
+ * Short haptic pulse on grading, where the device supports it
+ * (navigator.vibrate; iOS Safari does not expose it, so it simply
+ * skips there). 不认识 gets a slightly stronger double pulse.
+ */
+function vibrateForGrade(grade: Grade) {
+  try {
+    if (typeof navigator === "undefined" || typeof navigator.vibrate !== "function") return;
+    navigator.vibrate(grade === "unknown" ? [35, 45, 35] : 25);
+  } catch {
+    // Haptics are a nicety; never let them break grading.
+  }
+}
+
+function FreqChip({ book, freq }: { book: string; freq: string | null }) {
+  if (!freq) return null;
+  return (
+    <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-medium leading-4 text-[var(--dim)]">
+      {book} {freq}
+    </span>
+  );
+}
+
+type View =
+  | { kind: "home" }
+  | { kind: "deck"; partition: PartitionKey; autoStart?: boolean }
+  // Word lists, no flashcards: everything studied so far, or just the
+  // mastered words.
+  | { kind: "wordList"; list: "studied" | "mastered" };
+
+export function App() {
+  const [today] = useState(todayKey);
+  const [view, setView] = useState<View>({ kind: "home" });
+  // Appearance (浅色/深色): saved server-side with the other settings;
+  // a local override previews the switch instantly, and localStorage
+  // remembers it so the loading screen already uses the right colours.
+  const [themeOverride, setThemeOverride] = useState<Appearance | null>(null);
+  const [cachedTheme] = useState<Appearance>(() => {
+    try {
+      return window.localStorage.getItem("tango-appearance") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+  const overview = useQuery({
+    queryKey: ["overview", today],
+    queryFn: () => api.getOverview({ today }),
+  });
+
+  const theme: Appearance = themeOverride ?? overview.data?.settings.appearance ?? cachedTheme;
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("tango-appearance", theme);
+    } catch {
+      // Storage is only a loading-screen nicety.
+    }
+  }, [theme]);
+
+  if (overview.isPending) {
+    return (
+      <div data-theme={theme} className="flex min-h-screen items-center justify-center bg-[var(--bg)] text-[var(--dim)]">
+        正在加载词卡…
+      </div>
+    );
+  }
+  if (overview.error || !overview.data) {
+    return (
+      <div data-theme={theme} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[var(--bg)] px-6 text-center text-[var(--text)]">
+        <p>词卡加载失败，请重试。</p>
+        <button
+          type="button"
+          className="rounded-full bg-[var(--surface)] px-5 py-2"
+          onClick={() => overview.refetch()}
+        >
+          重新加载
+        </button>
+      </div>
+    );
+  }
+
+  const data = overview.data;
+  return (
+    <div data-theme={theme} className="bg-[var(--bg)] text-[var(--text)]">
+      {view.kind === "deck" ? (
+        <DeckView
+          key={`${view.partition}-${view.autoStart ? "direct" : "sheet"}`}
+          partition={view.partition}
+          autoStart={view.autoStart ?? false}
+          data={data}
+          today={today}
+          onExit={() => setView({ kind: "home" })}
+          onThemeChange={setThemeOverride}
+        />
+      ) : view.kind === "wordList" ? (
+        <WordListView
+          list={view.list}
+          data={data}
+          onBack={() => setView({ kind: "home" })}
+        />
+      ) : (
+        <HomeView data={data} today={today} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} />
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------- Home ---------------------------------- */
+
+function HomeView({
+  data,
+  today,
+  onOpen,
+  onThemeChange,
+}: {
+  data: Overview;
+  today: string;
+  onOpen: (v: View) => void;
+  onThemeChange: (t: Appearance | null) => void;
+}) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [bookPickerOpen, setBookPickerOpen] = useState(false);
+  // The two actions that matter on the front page: 开始背词 (today's new
+  // words) and 复习 (words the user has been having trouble with —
+  // 不认识/模糊 in 强化复习 plus reviews that are due). Below them, two
+  // smaller buttons open word lists (no flashcards): 学过的词 — every
+  // word studied so far — and 已掌握.
+  const newDeck = deckFor(data, "new");
+  const troubleDeck = deckFor(data, "learning");
+  const reviewDeck = deckFor(data, "review");
+  // 开始背词 always leads somewhere useful: new words first, then trouble
+  // words, then the longer-cycle reviews once today's new words are done.
+  const startPartition: PartitionKey | null =
+    newDeck.length > 0 ? "new" : troubleDeck.length > 0 ? "learning" : reviewDeck.length > 0 ? "review" : null;
+  const startSubtitle =
+    startPartition === "new"
+      ? `今日新词 ${newDeck.length} 词 · 今日新学 ${data.today.newLearned}/${data.today.goal}`
+      : startPartition === "learning"
+        ? "今日新词已学完 · 先复习难记的词"
+        : startPartition === "review"
+          ? "今日新词已学完 · 回顾学过的词"
+          : "暂时没有可学的单词";
+  // Current vocabulary book progress: words already gone through are the
+  // ones graded at least once （复习中 + 记忆中 + 已掌握）; words still
+  // queued or pending in 单词初记 have not been gone through yet.
+  const currentBook = data.settings.currentBook;
+  const wentThrough = data.learnedCount;
+  const bookPct = data.total ? Math.round((wentThrough / data.total) * 1000) / 10 : 0;
+
+  return (
+    <div className="bg-[var(--bg)] text-[var(--text)]">
+      <OneScreen>
+        <main className="mx-auto flex h-full w-full max-w-xl flex-col px-5 pb-safe pt-safe">
+          <div className="flex items-center justify-between pt-3">
+            <h1 className="text-[22px] font-semibold tracking-wide">Tango</h1>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="打开设置"
+              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]"
+            >
+              <Settings size={18} aria-hidden="true" />
+            </button>
+          </div>
+
+          <section
+            aria-label="当前词书与今日学习统计"
+            className="mt-4 rounded-3xl bg-[var(--surface)] px-4 py-4 shadow-[var(--panel-shadow)]"
+          >
+            <div className="flex gap-4">
+              {/* Book cover for the vocabulary book currently being studied. */}
+              <div
+                aria-hidden="true"
+                className="relative flex w-16 shrink-0 flex-col items-center justify-center self-stretch overflow-hidden rounded-l-md rounded-r-xl bg-[var(--accent)] px-2 py-3 text-center text-[var(--on-accent)]"
+              >
+                <span className="absolute inset-y-0 left-1.5 w-px bg-white/40" />
+                <span className="text-[10px] font-semibold tracking-[0.3em]">JLPT</span>
+                <span className="mt-1 text-[28px] font-bold leading-none">{currentBook}</span>
+                <span className="mt-1.5 text-[11px] tracking-[0.2em]">单词书</span>
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-lg font-semibold leading-tight">JLPT {currentBook} 单词书</h2>
+                  <button
+                    type="button"
+                    onClick={() => setBookPickerOpen(true)}
+                    aria-label="更换词书"
+                    className="flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-3 py-1.5 text-sm font-medium text-[var(--text-2)]"
+                  >
+                    <ArrowLeftRight size={15} aria-hidden="true" />
+                    换词书
+                  </button>
+                </div>
+                <div className="mt-3 flex items-baseline justify-between gap-2">
+                  <p className="text-sm text-[var(--dim)]">
+                    已学过{" "}
+                    <span className="text-base font-semibold tabular-nums text-[var(--text)]">
+                      {wentThrough}
+                    </span>{" "}
+                    / {data.total} 词
+                  </p>
+                  <p className="text-sm font-medium tabular-nums text-[var(--accent)]">{bookPct}%</p>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label={`词书进度，已学过 ${wentThrough} / ${data.total} 词`}
+                  aria-valuemin={0}
+                  aria-valuemax={data.total}
+                  aria-valuenow={wentThrough}
+                  className="mt-1.5 h-2 overflow-hidden rounded-full bg-[var(--surface-2)]"
+                >
+                  <div
+                    className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                    style={{ width: `${Math.min(100, bookPct)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="my-3.5 border-t border-dashed border-[var(--border)]" />
+            <dl className="flex items-start justify-between gap-2 px-2 text-center">
+              <div className="whitespace-nowrap">
+                <dd className="text-[15px] font-semibold tabular-nums text-[var(--gold)]">
+                  {data.today.newLearned}/{data.today.goal}
+                </dd>
+                <dt className="mt-0.5 text-xs text-[var(--dim)]">今日新学</dt>
+              </div>
+              <div>
+                <dd className="text-[15px] font-semibold tabular-nums">{data.today.reviews}</dd>
+                <dt className="mt-0.5 text-xs text-[var(--dim)]">今日记忆</dt>
+              </div>
+              <div>
+                <dd className="text-[15px] font-semibold tabular-nums">
+                  {formatDuration(data.today.seconds)}
+                </dd>
+                <dt className="mt-0.5 text-xs text-[var(--dim)]">今日时长</dt>
+              </div>
+            </dl>
+          </section>
+
+          <OneScreen.Fill>
+            <section aria-label="开始学习" className="flex h-full flex-col gap-3 py-4">
+              {/* The one obvious place to press to begin: a large
+                  开始背词 button — white like the rest, standing out by
+                  size and its blue play icon — straight into today's
+                  new words. */}
+              <button
+                type="button"
+                disabled={startPartition == null}
+                aria-label={
+                  startPartition == null
+                    ? "开始背词，暂时没有可学的单词"
+                    : `开始背词，${startSubtitle}`
+                }
+                onClick={() => {
+                  if (startPartition)
+                    onOpen({ kind: "deck", partition: startPartition, autoStart: true });
+                }}
+                className="flex min-h-0 flex-[1.5] items-center justify-center gap-4 rounded-[28px] bg-[var(--surface)] px-6 py-5 text-left shadow-[var(--panel-shadow)] transition-opacity disabled:opacity-45"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]"
+                >
+                  <Play size={28} fill="currentColor" aria-hidden="true" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-[30px] font-bold leading-tight tracking-wide">
+                    开始背词
+                  </span>
+                  <span className="mt-1 block text-[15px] font-medium tabular-nums text-[var(--dim)]">
+                    {startSubtitle}
+                  </span>
+                </span>
+              </button>
+
+              {/* 复习： the words that have been giving trouble — graded
+                  不认识/模糊， plus reviews that have come due. */}
+              <button
+                type="button"
+                disabled={troubleDeck.length === 0}
+                aria-label={
+                  troubleDeck.length === 0
+                    ? "复习，暂无需要复习的词"
+                    : `复习不认识和模糊的词，${troubleDeck.length} 词待复习`
+                }
+                onClick={() => onOpen({ kind: "deck", partition: "learning", autoStart: true })}
+                className="flex min-h-0 flex-1 items-center gap-4 rounded-[28px] bg-[var(--surface)] px-6 py-4 text-left shadow-[var(--panel-shadow)] transition-opacity disabled:opacity-45"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full"
+                  style={{ backgroundColor: "var(--icon-learning-bg)" }}
+                >
+                  <Dumbbell size={24} aria-hidden="true" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[22px] font-bold leading-tight tracking-wide">复习</span>
+                  <span className="mt-0.5 block text-sm tabular-nums text-[var(--dim)]">
+                    {troubleDeck.length === 0
+                      ? "暂无需要复习的词"
+                      : `不认识和模糊的词 · ${troubleDeck.length} 词待复习`}
+                  </span>
+                </span>
+                <ChevronRight size={22} aria-hidden="true" className="shrink-0 text-[var(--faint)]" />
+              </button>
+
+              {/* Word lists, kept small and quiet — browsing, no
+                  flashcards: everything studied so far, and the words
+                  already mastered. */}
+              <div className="grid min-h-0 flex-1 grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  aria-label={`学过的词，查看学过的所有单词，共 ${data.learnedCount} 词`}
+                  onClick={() => onOpen({ kind: "wordList", list: "studied" })}
+                  className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-3 py-3 text-center shadow-[var(--panel-shadow)]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="flex h-10 w-10 items-center justify-center rounded-full"
+                    style={{ backgroundColor: "var(--icon-review-bg)" }}
+                  >
+                    <BookOpen size={20} aria-hidden="true" />
+                  </span>
+                  <span className="text-[17px] font-semibold leading-tight tracking-wide">学过的词</span>
+                  <span className="text-sm tabular-nums text-[var(--dim)]">{data.learnedCount} 词</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`已掌握，${data.partitions.mastered.length} 词`}
+                  onClick={() => onOpen({ kind: "wordList", list: "mastered" })}
+                  className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-3 py-3 text-center shadow-[var(--panel-shadow)]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="flex h-10 w-10 items-center justify-center rounded-full"
+                    style={{ backgroundColor: "#3ecf6f", color: "#06130a" }}
+                  >
+                    <Check size={20} strokeWidth={3} aria-hidden="true" />
+                  </span>
+                  <span className="text-[17px] font-semibold leading-tight tracking-wide">已掌握</span>
+                  <span className="text-sm tabular-nums text-[var(--dim)]">
+                    {data.partitions.mastered.length} 词
+                  </span>
+                </button>
+              </div>
+            </section>
+          </OneScreen.Fill>
+        </main>
+      </OneScreen>
+      {settingsOpen && (
+        <SettingsPanel data={data} today={today} onClose={() => setSettingsOpen(false)} onThemeChange={onThemeChange} />
+      )}
+      {bookPickerOpen && (
+        <BookPicker data={data} today={today} onClose={() => setBookPickerOpen(false)} />
+      )}
+    </div>
+  );
+}
+
+type Book = Overview["books"][number]["book"];
+
+/*
+ * 换词书 picker: every JLPT book with its size and how far through it
+ * the user is. Tapping another book switches to it (the server imports
+ * it on first selection and unlocks today's new words there); each
+ * book keeps its own progress, so switching back resumes where it left
+ * off. The deck attribution lives here instead of on the dashboard.
+ */
+function BookPicker({
+  data,
+  today,
+  onClose,
+}: {
+  data: Overview;
+  today: string;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [selecting, setSelecting] = useState<Book | null>(null);
+  const [selectError, setSelectError] = useState<string | null>(null);
+  const currentBook = data.settings.currentBook;
+
+  const select = useMutation({
+    mutationFn: async (book: Book) => api.selectBook({ today, book }),
+    onSuccess: () => {
+      setSelectError(null);
+      onClose();
+    },
+    onError: () => setSelectError("换词书失败，请检查网络后重试"),
+    onSettled: () => {
+      setSelecting(null);
+      queryClient.invalidateQueries({ queryKey: ["overview", today] });
+    },
+  });
+
+  const choose = (book: Book) => {
+    if (select.isPending) return;
+    if (book === currentBook) {
+      onClose();
+      return;
+    }
+    setSelecting(book);
+    select.mutate(book);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-20 flex items-end justify-center bg-black/60 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label="选择词书"
+      onClick={onClose}
+    >
+      <div
+        className="sheet-up w-full max-w-xl rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold">选择词书</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭选择词书"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+
+        <ul className="mt-4 space-y-2">
+          {data.books.map((entry) => {
+            const isCurrent = entry.book === currentBook;
+            const pct = entry.total ? Math.min(100, (entry.learned / entry.total) * 100) : 0;
+            return (
+              <li key={entry.book}>
+                <button
+                  type="button"
+                  disabled={select.isPending}
+                  aria-pressed={isCurrent}
+                  aria-label={
+                    isCurrent
+                      ? `当前词书 JLPT ${entry.book} 单词书，已学过 ${entry.learned} / ${entry.total} 词`
+                      : `换到 JLPT ${entry.book} 单词书，已学过 ${entry.learned} / ${entry.total} 词`
+                  }
+                  onClick={() => choose(entry.book)}
+                  className={`flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-3 text-left transition-colors disabled:opacity-60 ${
+                    isCurrent ? "bg-[var(--chip)]" : "bg-[var(--surface-2)]"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`relative flex h-14 w-11 shrink-0 flex-col items-center justify-center overflow-hidden rounded-l-sm rounded-r-lg ${
+                      isCurrent
+                        ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                        : "bg-[var(--surface)] text-[var(--dim)]"
+                    }`}
+                  >
+                    <span className="absolute inset-y-0 left-1 w-px bg-current opacity-30" />
+                    <span className="text-[8px] font-semibold tracking-[0.25em]">JLPT</span>
+                    <span className="text-lg font-bold leading-tight">{entry.book}</span>
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline justify-between gap-2">
+                      <span className="font-semibold">JLPT {entry.book} 单词书</span>
+                      <span className="shrink-0 text-sm tabular-nums text-[var(--dim)]">
+                        {selecting === entry.book
+                          ? "正在打开…"
+                          : `${entry.learned} / ${entry.total} 词`}
+                      </span>
+                    </span>
+                    <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-[var(--surface)]">
+                      <span
+                        className="block h-full rounded-full bg-[var(--accent)]"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </span>
+                  </span>
+                  {isCurrent && (
+                    <Check size={20} strokeWidth={3} aria-hidden="true" className="shrink-0 text-[var(--accent)]" />
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+
+        {selectError && (
+          <p role="alert" className="mt-3 text-sm font-medium text-[#e5484d]">
+            {selectError}
+          </p>
+        )}
+        <p className="pb-4 pt-4 text-center text-xs leading-relaxed text-[var(--dim)]">
+          词库来源{" "}
+          <a
+            href="https://github.com/5mdld/anki-jlpt-decks"
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2"
+          >
+            egg rolls JLPT 一万词
+          </a>{" "}
+          (CC BY-NC 4.0)，内容经改编
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function SettingsPanel({
+  data,
+  today,
+  onClose,
+  onThemeChange,
+}: {
+  data: Overview;
+  today: string;
+  onClose: () => void;
+  onThemeChange: (t: Appearance | null) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [dailyGoal, setDailyGoal] = useState<DailyGoal>(
+    (DAILY_GOAL_OPTIONS as readonly number[]).includes(data.settings.dailyGoal)
+      ? (data.settings.dailyGoal as DailyGoal)
+      : 20,
+  );
+  const [countdownSeconds, setCountdownSeconds] = useState<CountdownSeconds>(
+    (COUNTDOWN_OPTIONS as readonly number[]).includes(data.settings.countdownSeconds)
+      ? (data.settings.countdownSeconds as CountdownSeconds)
+      : 5,
+  );
+  const [appearance, setAppearance] = useState<Appearance>(data.settings.appearance);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const save = useMutation({
+    mutationFn: async (next: {
+      dailyGoal: DailyGoal;
+      countdownSeconds: CountdownSeconds;
+      appearance: Appearance;
+    }) =>
+      api.updateSettings({
+        today,
+        dailyGoal: next.dailyGoal,
+        countdownSeconds: next.countdownSeconds,
+        appearance: next.appearance,
+      }),
+    onSuccess: () => setSaveError(null),
+    onError: () => {
+      setSaveError("设置保存失败，请检查网络后重试");
+      setDailyGoal(data.settings.dailyGoal as DailyGoal);
+      setCountdownSeconds(data.settings.countdownSeconds as CountdownSeconds);
+      setAppearance(data.settings.appearance);
+      onThemeChange(null);
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["overview", today] }),
+  });
+
+  const chooseGoal = (goal: DailyGoal) => {
+    if (goal === dailyGoal || save.isPending) return;
+    setDailyGoal(goal);
+    save.mutate({ dailyGoal: goal, countdownSeconds, appearance });
+  };
+  const chooseCountdown = (seconds: CountdownSeconds) => {
+    if (seconds === countdownSeconds || save.isPending) return;
+    setCountdownSeconds(seconds);
+    save.mutate({ dailyGoal, countdownSeconds: seconds, appearance });
+  };
+  const chooseAppearance = (next: Appearance) => {
+    if (next === appearance || save.isPending) return;
+    setAppearance(next);
+    onThemeChange(next);
+    save.mutate({ dailyGoal, countdownSeconds, appearance: next });
+  };
+
+  const optionClass = (selected: boolean) =>
+    `rounded-full px-3.5 py-2 text-sm font-medium tabular-nums transition-colors disabled:opacity-50 ${
+      selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-2)] text-[var(--dim)]"
+    }`;
+
+  return (
+    <div
+      className="fixed inset-0 z-20 flex items-end justify-center bg-black/60 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label="设置"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold">设置</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭设置"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+
+        <section aria-label="外观设置" className="mt-5">
+          <h3 className="font-medium">外观</h3>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+            页面和卡片统一使用浅色或深色背景。
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {(
+              [
+                { value: "light", label: "浅色", aria: "浅色模式" },
+                { value: "dark", label: "深色", aria: "深色模式" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                disabled={save.isPending}
+                aria-pressed={option.value === appearance}
+                aria-label={option.aria}
+                onClick={() => chooseAppearance(option.value)}
+                className={optionClass(option.value === appearance)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section aria-label="每日目标设置" className="mt-6">
+          <h3 className="font-medium">每日目标</h3>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+            每天学的新词数。点「已掌握」跳过的已认识词不计数，会自动补充；调高后今天立刻多解锁，调低不会影响今天已学的词。
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {DAILY_GOAL_OPTIONS.map((goal) => (
+              <button
+                key={goal}
+                type="button"
+                disabled={save.isPending}
+                aria-pressed={goal === dailyGoal}
+                aria-label={`每日目标 ${goal} 个新词`}
+                onClick={() => chooseGoal(goal)}
+                className={optionClass(goal === dailyGoal)}
+              >
+                {goal} 个
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section aria-label="倒计时设置" className="mt-6 pb-4">
+          <h3 className="font-medium">倒计时</h3>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
+            卡片正面停留多久后自动显示释义。关闭后点按卡片才翻开。
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {COUNTDOWN_OPTIONS.map((seconds) => (
+              <button
+                key={seconds}
+                type="button"
+                disabled={save.isPending}
+                aria-pressed={seconds === countdownSeconds}
+                aria-label={seconds === 0 ? "关闭倒计时" : `倒计时 ${seconds} 秒`}
+                onClick={() => chooseCountdown(seconds)}
+                className={optionClass(seconds === countdownSeconds)}
+              >
+                {seconds === 0 ? "关闭" : `${seconds} 秒`}
+              </button>
+            ))}
+          </div>
+          {saveError && (
+            <p role="alert" className="mt-3 text-sm font-medium text-[#e5484d]">
+              {saveError}
+            </p>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function deckFor(data: Overview, partition: PartitionKey): Word[] {
+  const now = Date.now();
+  if (partition === "new") return data.partitions.new;
+  if (partition === "learning") {
+    const due = data.partitions.review.filter((w) => w.dueAt && new Date(w.dueAt).getTime() <= now);
+    return [...data.partitions.learning, ...due].sort(
+      (a, b) => (a.dueAt ? new Date(a.dueAt).getTime() : 0) - (b.dueAt ? new Date(b.dueAt).getTime() : 0),
+    );
+  }
+  return [...data.partitions.review].sort(
+    (a, b) => (a.dueAt ? new Date(a.dueAt).getTime() : Infinity) - (b.dueAt ? new Date(b.dueAt).getTime() : Infinity),
+  );
+}
+
+/* ------------------------------- Word lists ------------------------------- */
+
+// Where a studied word sits on the memory curve, as shown in 学过的词.
+const STUDY_STATUS: Record<
+  "learning" | "review" | "mastered",
+  { label: string; chipClass: string }
+> = {
+  learning: {
+    label: "复习中",
+    chipClass: "bg-[var(--tile-amber)] text-[var(--tile-amber-text)]",
+  },
+  review: {
+    label: "记忆中",
+    chipClass: "bg-[var(--tile-lav)] text-[var(--tile-lav-text)]",
+  },
+  mastered: {
+    label: "已掌握",
+    chipClass: "bg-[var(--tile-mint)] text-[var(--tile-mint-text)]",
+  },
+};
+
+type StudyStatus = keyof typeof STUDY_STATUS;
+
+/*
+ * A plain browsable list — no flashcards. 学过的词 shows everything
+ * studied in the current book so far （复习中 + 记忆中 + 已掌握， i.e.
+ * every word graded at least once), filterable by status; 已掌握 shows
+ * just the mastered words. Both are searchable, since the lists only
+ * grow, and each row can play the word's recording.
+ */
+function WordListView({
+  list,
+  data,
+  onBack,
+}: {
+  list: "studied" | "mastered";
+  data: Overview;
+  onBack: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<StudyStatus | "all">("all");
+  const isStudied = list === "studied";
+  const title = isStudied ? "学过的词" : "已掌握";
+  const allWords = useMemo<Word[]>(
+    () =>
+      isStudied
+        ? [
+            ...data.partitions.learning,
+            ...data.partitions.review,
+            ...data.partitions.mastered,
+          ]
+        : data.partitions.mastered,
+    [data, isStudied],
+  );
+  const statusCounts = useMemo(() => {
+    const counts: Record<StudyStatus, number> = { learning: 0, review: 0, mastered: 0 };
+    for (const w of allWords) {
+      if (w.state === "learning" || w.state === "review" || w.state === "mastered") {
+        counts[w.state] += 1;
+      }
+    }
+    return counts;
+  }, [allWords]);
+
+  const needle = query.trim().toLowerCase();
+  const visible = allWords.filter((w) => {
+    if (isStudied && statusFilter !== "all" && w.state !== statusFilter) return false;
+    if (!needle) return true;
+    return (
+      w.kanji.toLowerCase().includes(needle) ||
+      w.kana.toLowerCase().includes(needle) ||
+      w.romaji.toLowerCase().includes(needle) ||
+      w.meaningZh.toLowerCase().includes(needle)
+    );
+  });
+
+  const filterOptions: { value: StudyStatus | "all"; label: string; count: number }[] = [
+    { value: "all", label: "全部", count: allWords.length },
+    { value: "learning", label: STUDY_STATUS.learning.label, count: statusCounts.learning },
+    { value: "review", label: STUDY_STATUS.review.label, count: statusCounts.review },
+    { value: "mastered", label: STUDY_STATUS.mastered.label, count: statusCounts.mastered },
+  ];
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <main className="mx-auto w-full max-w-xl px-5 pb-10 pt-safe">
+        <div className="flex items-center gap-2 pt-4">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="返回首页"
+            className="flex items-center gap-1 rounded-full bg-[var(--surface)] py-2 pl-2 pr-4 text-[15px]"
+          >
+            <ChevronLeft size={18} /> 返回
+          </button>
+          <h2 className="ml-2 text-xl font-semibold">
+            {title} · {allWords.length} 词
+          </h2>
+        </div>
+
+        {allWords.length === 0 ? (
+          <p className="mt-16 text-center leading-relaxed text-[var(--dim)]">
+            {isStudied ? (
+              <>
+                还没有学过的单词。
+                <br />
+                点「开始背词」学完一组，这里就会列出学过的每个词。
+              </>
+            ) : (
+              <>
+                还没有已掌握的单词。
+                <br />
+                在卡片下方点「已掌握」，单词就会移到这里。
+              </>
+            )}
+          </p>
+        ) : (
+          <>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              aria-label={`搜索${title}`}
+              placeholder="搜索汉字、假名、罗马音或释义"
+              className="mt-5 w-full rounded-full bg-[var(--surface)] px-5 py-3 text-[15px] text-[var(--text)] shadow-[var(--panel-shadow)] outline-none placeholder:text-[var(--faint)]"
+            />
+            {isStudied && (
+              <div className="mt-3.5 flex flex-wrap gap-2" role="group" aria-label="按状态筛选">
+                {filterOptions.map((option) => {
+                  const selected = statusFilter === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={selected}
+                      aria-label={`只看${option.label}，${option.count} 词`}
+                      onClick={() => setStatusFilter(option.value)}
+                      className={`rounded-full px-3.5 py-2 text-sm font-medium tabular-nums transition-colors ${
+                        selected
+                          ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                          : "bg-[var(--surface)] text-[var(--dim)]"
+                      }`}
+                    >
+                      {option.label} {option.count}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {visible.length === 0 ? (
+              <p className="mt-14 text-center leading-relaxed text-[var(--dim)]">
+                没有找到符合的单词，换个关键词试试。
+              </p>
+            ) : (
+              <ul className="mt-4 divide-y divide-[var(--border)]">
+                {visible.map((w) => {
+                  const status =
+                    w.state === "learning" || w.state === "review" || w.state === "mastered"
+                      ? STUDY_STATUS[w.state]
+                      : null;
+                  return (
+                    <li key={w.id} className="flex items-center gap-3 py-3.5">
+                      <span className="jp-serif w-24 shrink-0 text-[22px] leading-snug">
+                        {w.kanji}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm text-[var(--dim)]">
+                          {w.kana} · {w.romaji}
+                        </span>
+                        <span className="line-clamp-2 text-[15px] leading-snug">{w.meaningZh}</span>
+                        <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          {isStudied && status && (
+                            <span
+                              className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 ${status.chipClass}`}
+                            >
+                              {status.label}
+                            </span>
+                          )}
+                          <FreqChip book={w.book} freq={w.freq} />
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`朗读 ${w.kana}`}
+                        onClick={() => playWordAudio(w)}
+                        className="shrink-0 rounded-full bg-[var(--surface)] p-2.5 text-[var(--dim)]"
+                      >
+                        <Volume2 size={18} />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+
+/* ---------------------------------- Deck ---------------------------------- */
+
+function CountdownRing({ remainingMs, totalMs }: { remainingMs: number; totalMs: number }) {
+  const fraction = totalMs > 0 ? Math.max(0, Math.min(1, remainingMs / totalMs)) : 0;
+  const r = 13;
+  const circumference = 2 * Math.PI * r;
+  const seconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  return (
+    <span
+      className="relative flex h-9 w-9 items-center justify-center"
+      role="timer"
+      aria-label={`还有 ${seconds} 秒显示释义`}
+    >
+      <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true" className="-rotate-90">
+        <circle cx="18" cy="18" r={r} fill="none" style={{ stroke: "var(--chip)" }} strokeWidth="3" />
+        <circle
+          cx="18"
+          cy="18"
+          r={r}
+          fill="none"
+          stroke="#3d5afe"
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={circumference * (1 - fraction)}
+        />
+      </svg>
+      <span className="absolute inset-0 flex items-center justify-center text-[13px] font-semibold tabular-nums text-[var(--text)]">
+        {seconds}
+      </span>
+    </span>
+  );
+}
+
+const GRADE_SEGMENTS: {
+  grade: Grade;
+  label: string;
+  hint: string;
+  aria: string;
+  // Colour appears only while pressed: pale tint, coloured label and a
+  // bold 3px coloured outline (inset shadow, so layout never shifts).
+  pressedClass: string;
+}[] = [
+  {
+    grade: "unknown",
+    label: "不认识",
+    hint: "本轮再现",
+    aria: "Again 不认识（本轮还会回来，明天再复习）",
+    pressedClass:
+      "bg-[var(--grade-unknown-bg)] font-bold text-[var(--grade-unknown-text)] shadow-[inset_0_0_0_3px_var(--grade-unknown-ring)]",
+  },
+  {
+    grade: "fuzzy",
+    label: "模糊",
+    hint: "1 天",
+    aria: "模糊（明天在强化复习再看一次）",
+    pressedClass:
+      "bg-[var(--grade-fuzzy-bg)] font-bold text-[var(--grade-fuzzy-text)] shadow-[inset_0_0_0_3px_var(--grade-fuzzy-ring)]",
+  },
+  {
+    grade: "known",
+    label: "认识",
+    hint: "3 天起",
+    aria: "Know it 认识（按记忆曲线复习）",
+    pressedClass:
+      "bg-[var(--grade-known-bg)] font-bold text-[var(--grade-known-text)] shadow-[inset_0_0_0_3px_var(--grade-known-ring)]",
+  },
+  {
+    grade: "mastered",
+    label: "已掌握",
+    hint: "不再出现",
+    aria: "已掌握（移入已掌握分区，不再出现；新词会自动补充一个）",
+    pressedClass:
+      "bg-[var(--grade-mastered-bg)] font-bold text-[var(--grade-mastered-text)] shadow-[inset_0_0_0_3px_var(--grade-mastered-ring)]",
+  },
+];
+
+/*
+ * Card top row, rendered inside each flipping face — the single
+ * 新词/复习 · N3 频率 chip in the centre, shuffle and speaker icons in
+ * the corners — so it rotates with the card instead of floating static
+ * above it. Each face carries its own copy; the face turned away is
+ * visibility:hidden from the flip's midpoint (see .card-face in
+ * theme.css), so its chip and icons can never bleed through mirrored
+ * or overlap the visible face's. Taps on the icons stop propagation
+ * so they never trigger a flip or a drag; the hidden face's icons
+ * leave the tab order.
+ */
+function CardTopRow({
+  chipLabel,
+  kana,
+  active,
+  shuffleDisabled,
+  onShuffle,
+  onSpeak,
+}: {
+  chipLabel: string;
+  kana: string;
+  active: boolean;
+  shuffleDisabled: boolean;
+  onShuffle: () => void;
+  onSpeak: () => void;
+}) {
+  return (
+    <div className="absolute inset-x-0 top-0 flex items-start justify-between px-5 pt-5">
+      <button
+        type="button"
+        onClick={onShuffle}
+        disabled={shuffleDisabled}
+        tabIndex={active ? 0 : -1}
+        aria-label="打乱剩余单词顺序"
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        className="flex h-10 w-10 items-center justify-center text-[var(--dim)] disabled:opacity-30"
+      >
+        <Shuffle size={20} aria-hidden="true" />
+      </button>
+      <span className="mt-1 rounded-full bg-[var(--chip)] px-3.5 py-1 text-sm font-medium text-[var(--text-2)]">
+        {chipLabel}
+      </span>
+      <button
+        type="button"
+        aria-label={`朗读 ${kana}`}
+        tabIndex={active ? 0 : -1}
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSpeak();
+        }}
+        className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
+      >
+        <Volume2 size={24} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+function DeckView({
+  partition,
+  autoStart,
+  data,
+  today,
+  onExit,
+  onThemeChange,
+}: {
+  partition: PartitionKey;
+  // 开始背词 / 复习 on the front page go straight into the cards; the
+  // smaller partition buttons still open on the 今日学习计划 sheet.
+  autoStart: boolean;
+  data: Overview;
+  today: string;
+  onExit: () => void;
+  onThemeChange: (t: Appearance | null) => void;
+}) {
+  const queryClient = useQueryClient();
+  const meta = PARTITION_META[partition];
+  // Start-of-study sheet first (今日学习计划）; tapping 开始 enters the deck.
+  const [started, setStarted] = useState(autoStart);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Replacement words drawn mid-session (skipped already-known words) are
+  // not in the overview snapshot yet; keep them alongside it.
+  const [extraWords, setExtraWords] = useState<Map<number, Word>>(new Map());
+  const allWords = useMemo(() => {
+    const map = new Map<number, Word>();
+    for (const list of Object.values(data.partitions)) for (const w of list) map.set(w.id, w);
+    for (const w of extraWords.values()) map.set(w.id, w);
+    return map;
+  }, [data, extraWords]);
+
+  const [queue, setQueue] = useState<number[]>(() => deckFor(data, partition).map((w) => w.id));
+  const [doneCount, setDoneCount] = useState(0);
+  const [sessionGrades, setSessionGrades] = useState<Record<Grade, number>>({
+    unknown: 0,
+    fuzzy: 0,
+    known: 0,
+    mastered: 0,
+  });
+  // Daily quota of genuinely new words; only 单词初记 grades other than
+  // 已掌握 advance it. Server responses carry the authoritative count.
+  const [quotaCount, setQuotaCount] = useState(data.today.newLearned);
+  const [pendingReplacement, setPendingReplacement] = useState(0);
+  const [replacementNote, setReplacementNote] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // The grade segment currently lit up: set on tap (colour fills briefly
+  // before advancing) and on swipe (corresponding segment flashes).
+  const [pressedGrade, setPressedGrade] = useState<Grade | null>(null);
+  const countedRef = useRef<Set<number>>(new Set());
+  const noteTimer = useRef<number | null>(null);
+  const gradeTimer = useRef<number | null>(null);
+  const [revealed, setRevealed] = useState(false);
+  // True while resetting to a new card's front, so the flip back is
+  // instant instead of animating in reverse.
+  const [flipInstant, setFlipInstant] = useState(true);
+  // True while the 0.7s flip animation runs. The card's shadow is
+  // removed for exactly this window (see .study-card.flipping in
+  // theme.css): mid-flip each face's shadow rotates with it and shows
+  // edge-on as two lines either side of the card. At rest the soft
+  // shadow stays, lifting the card off the page.
+  const [flipping, setFlipping] = useState(false);
+  const prevRevealedRef = useRef(false);
+  const flipTimer = useRef<number | null>(null);
+  const autoplayedRef = useRef<number | null>(null);
+  const revealMs = data.settings.countdownSeconds * 1000;
+  const [remainingMs, setRemainingMs] = useState(revealMs);
+  const [dragX, setDragX] = useState<number | null>(null);
+  const [exitX, setExitX] = useState<number | null>(null);
+  const dragStart = useRef<{ x: number; y: number } | null>(null);
+  const busyRef = useRef(false);
+  const seenRef = useRef<Set<number>>(new Set());
+
+  const currentId = queue[0];
+  const current = currentId != null ? allWords.get(currentId) : undefined;
+
+  // Before 开始， keep the sheet's counts in sync with the latest overview
+  // (e.g. after raising the daily goal in settings from the sheet).
+  useEffect(() => {
+    if (started) return;
+    setQueue(deckFor(data, partition).map((w) => w.id));
+    setQuotaCount(data.today.newLearned);
+  }, [data, partition, started]);
+
+  // Preload only this session's word recordings in the background.
+  const initialQueue = useRef(queue).current;
+  useEffect(() => {
+    preloadAudio(initialQueue.map((id) => allWords.get(id)?.audioFile));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Example-sentence audio loads as each card becomes current, just before
+  // the answer (and its example) is revealed.
+  useEffect(() => {
+    if (current?.exampleAudioFile) preloadAudio([current.exampleAudioFile]);
+  }, [current]);
+
+  const grade = useMutation({
+    mutationFn: async (args: { wordId: number; grade: Grade; firstToday: boolean }) =>
+      api.gradeWord({ wordId: args.wordId, grade: args.grade, today, firstToday: args.firstToday }),
+    onSuccess: (result, args) => {
+      setSaveError(null);
+      setQuotaCount(result.newLearned);
+      if (args.grade === "mastered") {
+        setPendingReplacement((n) => Math.max(0, n - 1));
+        if (result.replacement) {
+          const replacement = result.replacement;
+          setExtraWords((m) => new Map(m).set(replacement.id, replacement));
+          setQueue((q) => (q.includes(replacement.id) ? q : [...q, replacement.id]));
+          preloadAudio([replacement.audioFile]);
+          setReplacementNote(true);
+          if (noteTimer.current) window.clearTimeout(noteTimer.current);
+          noteTimer.current = window.setTimeout(() => setReplacementNote(false), 2600);
+        }
+      }
+    },
+    onError: (_error, args) => {
+      if (args.grade === "mastered") setPendingReplacement((n) => Math.max(0, n - 1));
+      setSaveError("评分保存失败，请检查网络后重试");
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["overview", today] }),
+  });
+
+  const record = useMutation({
+    mutationFn: async (seconds: number) => api.recordStudy({ today, seconds }),
+    onError: () => {},
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["overview", today] }),
+  });
+  const recordRef = useRef(record.mutate);
+  recordRef.current = record.mutate;
+
+  // Periodic study-time flush, counting only once the session has started.
+  useEffect(() => {
+    if (!started) return;
+    const startedAt = Date.now();
+    let flushed = 0;
+    const tick = window.setInterval(() => {
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      if (secs - flushed >= 15) {
+        recordRef.current(secs - flushed);
+        flushed = secs;
+      }
+    }, 1000);
+    return () => {
+      window.clearInterval(tick);
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      if (secs - flushed > 0) recordRef.current(secs - flushed);
+    };
+  }, [started]);
+
+  // Reveal countdown per the saved setting (default 5 seconds), ticking
+  // the ring down. Off (0) means no timer: the card stays on its front
+  // until tapped. The countdown runs only after 开始.
+  useEffect(() => {
+    setFlipInstant(true);
+    setRevealed(false);
+    setRemainingMs(revealMs);
+    const raf = window.requestAnimationFrame(() =>
+      window.requestAnimationFrame(() => setFlipInstant(false)),
+    );
+    if (!started || currentId == null || revealMs <= 0) {
+      return () => window.cancelAnimationFrame(raf);
+    }
+    const startedAt = Date.now();
+    const tick = window.setInterval(() => {
+      const left = revealMs - (Date.now() - startedAt);
+      if (left <= 0) {
+        setRemainingMs(0);
+        setRevealed(true);
+        window.clearInterval(tick);
+      } else {
+        setRemainingMs(left);
+      }
+    }, 50);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearInterval(tick);
+    };
+  }, [started, currentId, revealMs]);
+
+  useEffect(
+    () => () => {
+      if (gradeTimer.current) window.clearTimeout(gradeTimer.current);
+      if (noteTimer.current) window.clearTimeout(noteTimer.current);
+      if (flipTimer.current) window.clearTimeout(flipTimer.current);
+    },
+    [],
+  );
+
+  // A revealed change that is not an instant reset starts the flip
+  // animation: hide the card shadow until it settles (0.7s, matching
+  // .card-flip), then let it fade back in. Instant resets (next card,
+  // shuffle) and reduced motion have no flip, so the shadow simply
+  // stays. Grading mid-flip lands here via the instant reset, which
+  // also clears any pending flip window.
+  useEffect(() => {
+    if (prevRevealedRef.current === revealed) return;
+    prevRevealedRef.current = revealed;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (flipInstant || reduced) {
+      setFlipping(false);
+      return;
+    }
+    setFlipping(true);
+    if (flipTimer.current) window.clearTimeout(flipTimer.current);
+    flipTimer.current = window.setTimeout(() => setFlipping(false), 700);
+  }, [revealed, flipInstant]);
+
+  // Tapping the front reveals immediately and stops the countdown
+  // display; tapping the back flips back to the front (the countdown
+  // does not restart — tap again or grade to move on).
+  const revealNow = useCallback(() => {
+    setRevealed(true);
+    setRemainingMs(0);
+  }, []);
+
+  // After the flip completes, auto-play the word's original recording
+  // (never the example sentence), falling back to Japanese TTS inside
+  // playWordAudio. If the browser blocks autoplay after a
+  // countdown-triggered flip, it fails silently and the speaker button
+  // still replays manually.
+  useEffect(() => {
+    if (!revealed) {
+      autoplayedRef.current = null;
+      return;
+    }
+    if (!current || autoplayedRef.current === current.id) return;
+    const word = current;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(
+      () => {
+        autoplayedRef.current = word.id;
+        playWordAudio(word);
+      },
+      reduced ? 0 : 700,
+    );
+    return () => window.clearTimeout(timer);
+  }, [revealed, current]);
+
+  const doGrade = useCallback(
+    (g: Grade) => {
+      if (currentId == null || busyRef.current) return;
+      busyRef.current = true;
+      setPressedGrade(g);
+      const w = window.innerWidth;
+      setExitX(g === "unknown" ? -w : w);
+      const firstToday = !seenRef.current.has(currentId);
+      seenRef.current.add(currentId);
+      if (partition === "new" && !countedRef.current.has(currentId)) {
+        if (g === "mastered") {
+          // Already known: does not advance today's quota; the server
+          // draws a replacement, appended to this session on response.
+          if (quotaCount < data.today.goal) setPendingReplacement((n) => n + 1);
+        } else {
+          countedRef.current.add(currentId);
+          setQuotaCount((n) => Math.min(data.today.goal, n + 1));
+        }
+      }
+      grade.mutate({ wordId: currentId, grade: g, firstToday });
+      window.setTimeout(() => {
+        setQueue((q) => {
+          const [head, ...rest] = q;
+          if (head == null) return q;
+          if (g === "unknown") {
+            const at = Math.min(3, rest.length);
+            return [...rest.slice(0, at), head, ...rest.slice(at)];
+          }
+          return rest;
+        });
+        if (g !== "unknown") setDoneCount((c) => c + 1);
+        setSessionGrades((s) => ({ ...s, [g]: s[g] + 1 }));
+        setDragX(null);
+        setExitX(null);
+        setPressedGrade(null);
+        busyRef.current = false;
+      }, 260);
+    },
+    [currentId, grade, partition, quotaCount, data.today.goal],
+  );
+
+  // Tapping a grade segment vibrates and outlines it in colour first,
+  // then advances.
+  const handleGradeTap = useCallback(
+    (g: Grade) => {
+      if (currentId == null || busyRef.current || pressedGrade != null) return;
+      vibrateForGrade(g);
+      setPressedGrade(g);
+      gradeTimer.current = window.setTimeout(() => doGrade(g), 380);
+    },
+    [currentId, pressedGrade, doGrade],
+  );
+
+  const shuffle = useCallback(() => {
+    if (busyRef.current || pressedGrade != null) return;
+    setQueue((q) => {
+      if (q.length < 2) return q;
+      const shuffled = [...q];
+      for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const a = shuffled[i];
+        const b = shuffled[j];
+        if (a != null && b != null) {
+          shuffled[i] = b;
+          shuffled[j] = a;
+        }
+      }
+      // Make sure the visible card actually changes.
+      if (shuffled[0] === q[0]) {
+        const first = shuffled[0];
+        const second = shuffled[1];
+        if (first != null && second != null) {
+          shuffled[0] = second;
+          shuffled[1] = first;
+        }
+      }
+      return shuffled;
+    });
+  }, [pressedGrade]);
+
+  const dragGrade: Grade | null = dragX == null || Math.abs(dragX) < 36 ? null : dragX > 0 ? "known" : "unknown";
+  const litGrade = pressedGrade ?? dragGrade;
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (busyRef.current || pressedGrade != null) return;
+    dragStart.current = { x: e.clientX, y: e.clientY };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStart.current || busyRef.current) return;
+    setDragX(e.clientX - dragStart.current.x);
+  };
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragStart.current) return;
+    const dx = e.clientX - dragStart.current.x;
+    const dy = e.clientY - dragStart.current.y;
+    dragStart.current = null;
+    if (Math.abs(dx) >= 72 && Math.abs(dx) > Math.abs(dy)) {
+      const g = dx > 0 ? "known" : "unknown";
+      vibrateForGrade(g);
+      doGrade(g);
+    } else {
+      setDragX(null);
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) {
+        if (revealed) setRevealed(false);
+        else revealNow();
+      }
+    }
+  };
+
+  const finished = currentId == null && pendingReplacement === 0;
+  const cardX = exitX ?? dragX ?? 0;
+  const isNewDeck = partition === "new";
+  // Header counts cards completed in this session; replacement words drawn
+  // for skipped already-known words extend the total as they arrive.
+  const sessionTotal = doneCount + queue.length + pendingReplacement;
+  const progressPct = sessionTotal ? (doneCount / sessionTotal) * 100 : 0;
+  const reviewCount = isNewDeck ? 0 : queue.length;
+  const newCount = isNewDeck ? queue.length : 0;
+  const chipLabel = current
+    ? `${current.state === "new" ? "新词" : "复习"}${current.freq ? ` · ${current.book} ${current.freq}` : ""}`
+    : isNewDeck
+      ? "新词"
+      : "复习";
+
+  const header = (
+    <header className="px-5 pb-1 pt-safe">
+      <div className="relative flex items-center justify-between pt-2">
+        <button
+          type="button"
+          onClick={onExit}
+          aria-label="结束本次学习"
+          className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
+        >
+          <X size={26} strokeWidth={2.2} />
+        </button>
+        <p
+          className="text-[19px] font-bold tabular-nums tracking-wide text-[var(--text)]"
+          aria-label={`已完成 ${doneCount} / ${sessionTotal}`}
+        >
+          {doneCount} / {sessionTotal}
+        </p>
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          aria-label="打开设置"
+          className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
+        >
+          <Settings size={24} aria-hidden="true" />
+        </button>
+      </div>
+      <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
+        <div
+          className="h-full rounded-full bg-[#3d5afe] transition-all duration-300"
+          style={{ width: `${Math.min(100, progressPct)}%` }}
+        />
+      </div>
+    </header>
+  );
+
+  return (
+    <div className="relative bg-[var(--bg)] text-[var(--text)]">
+      <OneScreen>
+        {!started ? (
+          <>
+            <header className="bg-[var(--backdrop)] px-5 pb-1 pt-safe">
+              <div className="flex items-center justify-between pt-2">
+                <button
+                  type="button"
+                  onClick={onExit}
+                  aria-label="关闭，返回首页"
+                  className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
+                >
+                  <X size={26} strokeWidth={2.2} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="打开设置"
+                  className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
+                >
+                  <Settings size={24} aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+            <OneScreen.Fill>
+              <div className="relative h-full bg-[var(--backdrop)]">
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-5 bottom-0 top-3 rounded-t-[32px] border border-[var(--border)] bg-[var(--ghost)]"
+                >
+                  <span className="absolute left-1/2 top-9 -translate-x-1/2 rounded-full bg-[var(--chip)] px-3.5 py-1 text-sm font-medium text-[var(--text-2)]">
+                    {isNewDeck ? "新词" : "复习"}
+                  </span>
+                </div>
+                <section
+                  aria-label="今日学习计划"
+                  className="sheet-up absolute inset-x-0 bottom-0 rounded-t-[28px] bg-[var(--surface)] px-6 pb-safe pt-3 shadow-[0_-8px_32px_rgba(0,0,0,0.12)]"
+                >
+                  <span aria-hidden="true" className="mx-auto block h-1.5 w-12 rounded-full bg-[var(--faint)]" />
+                  <h2 className="mt-5 text-[26px] font-bold leading-tight text-[var(--text)]">今日学习计划</h2>
+                  <p className="mt-1.5 text-sm text-[var(--dim)]">
+                    {meta.title}
+                    {isNewDeck
+                      ? ` · 今日新学 ${quotaCount}/${data.today.goal}（已掌握自动补新词）`
+                      : " · 到期卡片优先"}
+                  </p>
+                  <div className="mt-5 grid grid-cols-2 gap-3.5">
+                    <div className="rounded-[24px] bg-[var(--tile-mint)] px-4 py-6 text-center">
+                      <p className="text-[17px] font-semibold text-[var(--tile-mint-text)]">待复习</p>
+                      <p className="mt-2 text-5xl font-bold tabular-nums text-[var(--tile-mint-text)]">{reviewCount}</p>
+                    </div>
+                    <div className="rounded-[24px] bg-[var(--tile-lav)] px-4 py-6 text-center">
+                      <p className="text-[17px] font-semibold text-[var(--tile-lav-text)]">新词</p>
+                      <p className="mt-2 text-5xl font-bold tabular-nums text-[var(--tile-lav-text)]">{newCount}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setStarted(true)}
+                    disabled={queue.length === 0}
+                    aria-label={`开始学习${meta.title}`}
+                    className="mb-7 mt-6 h-14 w-full rounded-full bg-[#3d5afe] text-lg font-semibold text-white transition-opacity disabled:opacity-40"
+                  >
+                    开始
+                  </button>
+                </section>
+              </div>
+            </OneScreen.Fill>
+          </>
+        ) : (
+          <>
+            {header}
+            <OneScreen.Fill>
+              {!current && pendingReplacement > 0 ? (
+                <div className="flex h-full flex-col items-center justify-center px-8 text-center">
+                  <p className="text-lg font-medium text-[var(--dim)]">已跳过认识的词，正在补充新词…</p>
+                </div>
+              ) : finished || !current ? (
+                <div className="flex h-full flex-col items-center justify-center px-8 text-center">
+                  <p className="text-2xl font-bold text-[var(--text)]">这一组学完了</p>
+                  <dl className="mt-6 grid w-full max-w-md grid-cols-4 gap-2.5 text-center">
+                    <div className="rounded-2xl bg-[var(--tile-red)] px-2 py-3">
+                      <dd className="text-xl font-bold tabular-nums text-[#e5484d]">{sessionGrades.unknown}</dd>
+                      <dt className="mt-0.5 text-xs text-[var(--dim)]">不认识</dt>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--tile-amber)] px-2 py-3">
+                      <dd className="text-xl font-bold tabular-nums text-[var(--tile-amber-text)]">{sessionGrades.fuzzy}</dd>
+                      <dt className="mt-0.5 text-xs text-[var(--dim)]">模糊</dt>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--tile-mint)] px-2 py-3">
+                      <dd className="text-xl font-bold tabular-nums text-[var(--tile-mint-text)]">{sessionGrades.known}</dd>
+                      <dt className="mt-0.5 text-xs text-[var(--dim)]">认识</dt>
+                    </div>
+                    <div className="rounded-2xl bg-[var(--tile-lav)] px-2 py-3">
+                      <dd className="text-xl font-bold tabular-nums text-[var(--tile-lav-text)]">{sessionGrades.mastered}</dd>
+                      <dt className="mt-0.5 text-xs text-[var(--dim)]">已掌握</dt>
+                    </div>
+                  </dl>
+                  <p className="mt-6 max-w-md text-sm leading-relaxed text-[var(--dim)]">
+                    {isNewDeck ? `今日新学 ${quotaCount}/${data.today.goal} 个新词。` : ""}
+                    不认识和模糊的单词明天会再出现；认识的会按 3 天、7 天、14 天、30 天的节奏回来复习；已掌握的不再出现。
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onExit}
+                    className="mt-8 h-14 w-full max-w-md rounded-full bg-[#3d5afe] text-lg font-semibold text-white"
+                  >
+                    返回首页
+                  </button>
+                </div>
+              ) : (
+                <div className="h-full px-5 py-4">
+                  <div
+                    className={`study-card relative h-full ${revealed ? "flipped" : ""} ${flipping ? "flipping" : ""}`}
+                    style={{
+                      transform: `translateX(${cardX}px) rotate(${cardX / 28}deg)`,
+                      transition: dragX != null && exitX == null ? "none" : "transform 0.26s ease-out",
+                    }}
+                    onPointerDown={onPointerDown}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={onPointerUp}
+                    onPointerCancel={() => {
+                      dragStart.current = null;
+                      setDragX(null);
+                    }}
+                    role="button"
+                    aria-label={revealed ? `${current.kanji}，${current.meaningZh}，点按翻回正面` : `单词 ${current.kana}，点按显示释义`}
+                  >
+                    {dragGrade === "known" && (
+                      <span className="absolute right-5 top-20 z-20 rotate-[-8deg] rounded-lg border-[3px] border-[#22a355] px-3 py-1 text-lg font-extrabold tracking-wide text-[#22a355]">
+                        KNOW IT
+                      </span>
+                    )}
+                    {dragGrade === "unknown" && (
+                      <span className="absolute left-5 top-20 z-20 rotate-[8deg] rounded-lg border-[3px] border-[#e5484d] px-3 py-1 text-lg font-extrabold tracking-wide text-[#e5484d]">
+                        AGAIN
+                      </span>
+                    )}
+                    <div className={`card-flip ${flipInstant ? "card-flip-instant" : ""}`}>
+                      <div
+                        aria-hidden={revealed}
+                        className={`card-face card-face-front absolute inset-0 rounded-[32px] bg-[var(--surface)] ${revealed ? "card-face-off pointer-events-none" : ""}`}
+                      >
+                        <CardTopRow
+                          chipLabel={chipLabel}
+                          kana={current.kana}
+                          active={!revealed}
+                          shuffleDisabled={queue.length < 2}
+                          onShuffle={shuffle}
+                          onSpeak={() => {
+                            autoplayedRef.current = current.id;
+                            playWordAudio(current);
+                          }}
+                        />
+                        <div className="flex h-full flex-col px-6 pb-6 pt-16">
+                        <div className="flex flex-1 flex-col items-center justify-center pt-10">
+                          <p
+                            className="jp-serif whitespace-nowrap text-center leading-tight tracking-[0.04em] text-[var(--text)]"
+                            style={{
+                              fontSize: current.kana.length > 5 ? 42 : current.kana.length > 4 ? 50 : current.kana.length > 3 ? 60 : 72,
+                            }}
+                          >
+                            {current.kana}
+                          </p>
+                          <p className="mt-5 text-xl text-[var(--dim)]">{current.romaji}</p>
+                        </div>
+                        <div className="relative flex items-center justify-center">
+                          <p className="flex items-center gap-1.5 text-sm text-[var(--faint)]">
+                            <Hand size={16} aria-hidden="true" />
+                            点按翻卡
+                          </p>
+                          {revealMs > 0 && (
+                            <span className="absolute bottom-0 right-0">
+                              <CountdownRing remainingMs={remainingMs} totalMs={revealMs} />
+                            </span>
+                          )}
+                        </div>
+                        </div>
+                      </div>
+                      {/* Card thickness: edge strips joining the two
+                          faces, visible edge-on mid-flip so the card
+                          never disappears while it turns over. */}
+                      <div aria-hidden="true" className="card-edge card-edge-left" />
+                      <div aria-hidden="true" className="card-edge card-edge-right" />
+                      <div
+                        aria-hidden={!revealed}
+                        className={`card-face card-face-back absolute inset-0 rounded-[32px] bg-[var(--surface)] ${revealed ? "" : "card-face-off pointer-events-none"}`}
+                      >
+                        <CardTopRow
+                          chipLabel={chipLabel}
+                          kana={current.kana}
+                          active={revealed}
+                          shuffleDisabled={queue.length < 2}
+                          onShuffle={shuffle}
+                          onSpeak={() => {
+                            autoplayedRef.current = current.id;
+                            playWordAudio(current);
+                          }}
+                        />
+                        {/* Explanation at reading size, not display size,
+                            with room around it; very long entries scroll
+                            inside the card instead of cramming it. */}
+                        <div className="flex h-full flex-col overflow-y-auto px-7 pb-6 pt-14">
+                        <div className="mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center py-2 text-center">
+                          <p
+                            className="jp-serif whitespace-nowrap leading-tight text-[var(--text)]"
+                            style={{
+                              fontSize: current.kanji.length > 5 ? 30 : current.kanji.length > 4 ? 34 : current.kanji.length > 3 ? 40 : 46,
+                            }}
+                          >
+                            {current.kanji}
+                          </p>
+                          {/* Pronunciation gets its own line — kana and
+                              romaji, a touch smaller than the kanji — and
+                              the pitch accent / part of speech （音调 and
+                              自动词・他动词 etc.) sit on the next line in
+                              smaller muted text, so the back reads in
+                              clear layers instead of one crowded line.
+                              The top chip already carries 新词/复习 and
+                              the frequency, so no second tag row here. */}
+                          <p className="mt-2.5 text-[17px] font-medium leading-snug tracking-wide text-[var(--text-2)]">
+                            {current.kana}
+                            <span className="ml-2.5 text-[15px] font-normal text-[var(--dim)]">
+                              {current.romaji}
+                            </span>
+                          </p>
+                          {(current.accent || current.pos) && (
+                            <p className="mt-1.5 text-[13px] leading-snug tracking-wide text-[var(--dim)]">
+                              {current.accent && <span>音调 {current.accent}</span>}
+                              {current.accent && current.pos && <span> · </span>}
+                              {current.pos && <span>{current.pos}</span>}
+                            </p>
+                          )}
+                          <p className="mt-3.5 text-lg font-medium leading-relaxed text-[var(--text)]">
+                            {current.meaningZh}
+                          </p>
+                          {/* Example block: one centred column — label with
+                              its speaker, the sentence, then the translation
+                              directly beneath — so nothing pushes the text
+                              off-centre and long examples wrap centred. */}
+                          <div className="mt-5 w-full border-t border-[var(--border)] pt-4">
+                            <div className="flex items-center justify-center gap-1">
+                              <span className="text-xs font-medium tracking-[0.2em] text-[var(--faint)]">
+                                例句
+                              </span>
+                              <button
+                                type="button"
+                                tabIndex={revealed ? 0 : -1}
+                                aria-label="朗读例句"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onPointerUp={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  playExampleAudio(current);
+                                }}
+                                className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-2)]"
+                              >
+                                <Volume2 size={18} aria-hidden="true" />
+                              </button>
+                            </div>
+                            <p className="jp-serif mt-2 text-center text-[15px] leading-[1.75] text-[var(--text-2)]">
+                              {current.exampleJa}
+                            </p>
+                            <p className="mt-1.5 text-center text-sm leading-relaxed text-[var(--dim)]">
+                              {current.exampleZh}
+                            </p>
+                          </div>
+                        </div>
+                          <p className="pt-3 text-center text-[11px] text-[var(--faint)]">No.{current.id}</p>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </OneScreen.Fill>
+
+            {started && !finished && current && revealed && (
+              <footer className="px-5 pb-safe">
+                {/* Generous space below the hints so the grading bar
+                    never sits cramped against the bottom edge. */}
+                <div className="pb-7 pt-1">
+                  {/* Reference-photo grading bar: one unified light-grey
+                      pill with no border and no tinted segments; labels
+                      are muted grey-navy. Only the pressed segment gets
+                      colour — tint, coloured label, bold outline. The
+                      2px gaps show the pale page as hairline dividers. */}
+                  <div role="group" aria-label="评分" className="grid grid-cols-4 gap-[2px]">
+                    {GRADE_SEGMENTS.map((seg, i) => {
+                      const lit = litGrade === seg.grade;
+                      const radius =
+                        i === 0
+                          ? "rounded-l-full"
+                          : i === GRADE_SEGMENTS.length - 1
+                            ? "rounded-r-full"
+                            : "rounded-[3px]";
+                      return (
+                        <button
+                          key={seg.grade}
+                          type="button"
+                          onClick={() => handleGradeTap(seg.grade)}
+                          disabled={pressedGrade != null}
+                          aria-label={seg.aria}
+                          aria-pressed={lit}
+                          className={`py-4 text-[16px] font-semibold leading-tight transition-all duration-150 ${radius} ${
+                            lit
+                              ? seg.pressedClass
+                              : "bg-[var(--grade-bar-bg)] text-[var(--grade-label)]"
+                          }`}
+                        >
+                          {seg.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="grid grid-cols-4 pt-2 text-center text-[13px] font-medium text-[var(--grade-label)]">
+                    {GRADE_SEGMENTS.map((seg) => (
+                      <span key={seg.grade}>{seg.hint}</span>
+                    ))}
+                  </div>
+                </div>
+              </footer>
+            )}
+          </>
+        )}
+      </OneScreen>
+
+      {saveError ? (
+        <p
+          role="alert"
+          className="pointer-events-none fixed bottom-28 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#e5484d] px-4 py-2 text-sm font-medium text-white shadow-lg"
+        >
+          {saveError}
+        </p>
+      ) : (
+        replacementNote && (
+          <p
+            role="status"
+            className="pointer-events-none fixed bottom-28 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#232946]/90 px-4 py-2 text-sm font-medium text-white shadow-lg"
+          >
+            已跳过认识的词，补充一个新词
+          </p>
+        )
+      )}
+      {settingsOpen && (
+        <SettingsPanel data={data} today={today} onClose={() => setSettingsOpen(false)} onThemeChange={onThemeChange} />
+      )}
+    </div>
+  );
+}
