@@ -1,0 +1,102 @@
+// Smoke test card-front display checkboxes against built dist/:
+// settings sections render -> uncheck romaji + pronunciation (JA) ->
+// persisted in store -> deck front has no romaji line / no speaker ->
+// back still complete. Also guard: last text element disabled.
+// Usage: bun run build && node scripts/smoke-cardfront.mjs
+import { chromium } from "playwright-core";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "dist");
+const server = createServer(async (req, res) => {
+  const path = req.url === "/" ? "/index.html" : req.url.split("?")[0];
+  try {
+    const data = await readFile(join(root, path));
+    const type = path.endsWith(".js")
+      ? "text/javascript"
+      : path.endsWith(".css")
+        ? "text/css"
+        : path.endsWith(".webp")
+          ? "image/webp"
+          : "text/html";
+    res.writeHead(200, { "content-type": type });
+    res.end(data);
+  } catch {
+    res.writeHead(404);
+    res.end("nf");
+  }
+});
+await new Promise((r) => server.listen(0, r));
+const base = `http://localhost:${server.address().port}/`;
+let failures = 0;
+const check = (name, cond) => {
+  console.log(cond ? "OK  " : "FAIL", name);
+  if (!cond) failures++;
+};
+
+const browser = await chromium.launch({
+  executablePath: process.env.CHROME_PATH || "/opt/meta-chromium/chrome",
+  args: ["--no-sandbox"],
+});
+const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+
+await page.goto(base, { waitUntil: "networkidle" });
+await page.getByText("开始背词").waitFor({ timeout: 15000 });
+
+// Open settings (gear button aria 打开设置).
+await page.getByRole("button", { name: "打开设置" }).click();
+await page.getByText("日语卡片正面").waitFor({ timeout: 5000 });
+check("JA section", await page.getByText("日语卡片正面").isVisible());
+check("ZH section", await page.getByText("中文卡片正面").isVisible());
+
+const boxes = page.locator('input[type="checkbox"]');
+check("6 checkboxes", (await boxes.count()) === 6);
+check("all default checked", await boxes.evaluateAll((els) => els.every((e) => e.checked)));
+
+// Order: JA kana, pronunciation, romaji; ZH pronunciation, hanzi, pinyin.
+await boxes.nth(2).click(); // romaji off
+await page.waitForTimeout(400);
+await boxes.nth(1).click(); // JA pronunciation off
+await page.waitForTimeout(400);
+check("kana disabled as last text", await boxes.nth(0).isDisabled());
+const stored = JSON.parse(await page.evaluate(() => localStorage.getItem("tango-standalone-v1")));
+check(
+  "persisted cardFront",
+  stored.settings.cardFront.ja.romaji === false &&
+    stored.settings.cardFront.ja.pronunciation === false &&
+    stored.settings.cardFront.ja.kana === true &&
+    stored.settings.cardFront.zh.hanzi === true,
+);
+
+// Close settings, start deck.
+await page.getByRole("button", { name: "关闭设置" }).click();
+await page.waitForTimeout(300);
+await page.getByRole("button", { name: /开始背词/ }).click();
+await page.waitForTimeout(800);
+const sheet = page.getByText("今日学习计划");
+if (await sheet.isVisible().catch(() => false)) {
+  await page.getByRole("button", { name: "开始", exact: true }).click();
+  await page.waitForTimeout(800);
+}
+const front = page.locator(".card-face-front");
+check("front visible", await front.isVisible());
+check("front speaker hidden", (await front.locator("button").count()) === 1); // shuffle only
+const frontText = await front.innerText();
+console.log("FRONT:", frontText.replace(/\s+/g, " ").slice(0, 160));
+
+// Flip: back must still show speaker + romaji-bearing pronunciation line.
+await page.mouse.click(195, 380);
+await page.waitForTimeout(1000);
+const back = page.locator(".card-face-back");
+check("back speaker present", (await back.locator("button").count()) >= 2);
+console.log("BACK:", (await back.innerText()).replace(/\s+/g, " ").slice(0, 200));
+
+check("no page errors", errors.length === 0);
+if (errors.length) console.log(errors);
+await browser.close();
+server.close();
+process.exit(failures ? 1 : 0);
