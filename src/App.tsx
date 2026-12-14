@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { api, bookDirection, type ApiResponse, type Book } from "./api";
 import { STRINGS, type Direction, type Strings, type UiLanguage } from "./i18n";
+import { cmnSyllableUrls, cmnWordUrls } from "./cmnAudio";
 import {
   getAuthState,
   initAuth,
@@ -164,12 +165,12 @@ if (typeof window !== "undefined") {
   window.addEventListener("keydown", primeRecordingAudio);
 }
 
-function loadAudio(file: string): Promise<string | null> {
-  const existing = audioObjectUrls.get(file);
+function loadAudioUrls(urls: string[]): Promise<string | null> {
+  const key = urls[0] ?? "";
+  const existing = audioObjectUrls.get(key);
   if (existing) return existing;
   const promise = (async (): Promise<string | null> => {
-    for (const base of AUDIO_BASES) {
-      const url = base + encodeURIComponent(file);
+    for (const url of urls) {
       try {
         if ("caches" in window) {
           const cache = await caches.open(AUDIO_CACHE);
@@ -189,79 +190,148 @@ function loadAudio(file: string): Promise<string | null> {
     }
     return null;
   })();
-  audioObjectUrls.set(file, promise);
+  audioObjectUrls.set(key, promise);
   // A failed load may succeed later (e.g. back online); don't cache failure.
   void promise.then((url) => {
-    if (!url) audioObjectUrls.delete(file);
+    if (!url) audioObjectUrls.delete(key);
   });
   return promise;
 }
 
+function loadAudio(file: string): Promise<string | null> {
+  return loadAudioUrls(AUDIO_BASES.map((base) => base + encodeURIComponent(file)));
+}
+
 /** Background-preload a session's audio files, a few at a time. */
 function preloadAudio(files: (string | null | undefined)[]) {
-  const queue = [...new Set(files.filter((f): f is string => Boolean(f)))].filter(
-    (f) => !audioObjectUrls.has(f),
+  preloadAudioUrls(
+    files.filter((f): f is string => Boolean(f)).map((f) => AUDIO_BASES.map((b) => b + encodeURIComponent(f))),
   );
+}
+
+function preloadAudioUrls(groups: string[][]) {
+  const queue = groups.filter((g) => g[0] && !audioObjectUrls.has(g[0]));
   let index = 0;
   const worker = async () => {
     while (index < queue.length) {
-      const file = queue[index];
+      const group = queue[index];
       index += 1;
-      if (file) await loadAudio(file);
+      if (group) await loadAudioUrls(group);
     }
   };
   for (let i = 0; i < Math.min(4, queue.length); i++) void worker();
 }
 
+/** Preload word recordings for a session, whichever direction it is. */
+function preloadWordAudio(words: (Word | null | undefined)[]) {
+  preloadAudioUrls(
+    words
+      .filter((w): w is Word => Boolean(w))
+      .map((w) =>
+        w.direction === "zh"
+          ? cmnWordUrls(w.headword)
+          : w.audioFile
+            ? AUDIO_BASES.map((b) => b + encodeURIComponent(w.audioFile as string))
+            : [],
+      )
+      .filter((g) => g.length > 0),
+  );
+}
+
+type PlayResult = "played" | "blocked" | "failed";
+
+/**
+ * Play one recording from candidate URLs on the shared unlocked
+ * element. Prefer the cached blob; if fetching it failed (offline, or
+ * the host page blocks the fetch), stream straight from the CDN /
+ * GitHub raw as the element's src — media playback is not subject to
+ * the fetch CORS/CSP rules that can block loadAudioUrls. With
+ * waitForEnd, resolves only once playback finishes (syllable chains).
+ */
+async function playAudioUrls(urls: string[], waitForEnd = false): Promise<PlayResult> {
+  const blobUrl = await loadAudioUrls(urls);
+  const candidates = [...(blobUrl ? [blobUrl] : []), ...urls];
+  const audio = getRecordingAudio();
+  for (const src of candidates) {
+    try {
+      audio.pause();
+      audio.src = src;
+      await audio.play();
+      recordingUnlocked = true;
+      // A recording is playing; make sure no TTS overlaps it.
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+        // Ignore.
+      }
+      if (waitForEnd) {
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            audio.removeEventListener("ended", done);
+            audio.removeEventListener("error", done);
+            resolve();
+          };
+          audio.addEventListener("ended", done);
+          audio.addEventListener("error", done);
+          // Never hang a syllable chain on a stuck element.
+          setTimeout(done, 4000);
+        });
+      }
+      return "played";
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "NotAllowedError") {
+        // Autoplay policy blocked this attempt (no gesture yet). Stay
+        // silent rather than switching to the TTS voice; the speaker
+        // button replays the original recording on tap.
+        return "blocked";
+      }
+      // Load/playback error on this source: try the next one.
+    }
+  }
+  return "failed";
+}
+
 async function playRecording(file: string | null, fallbackText: string) {
   if (file) {
-    // Prefer the cached blob; if fetching it failed (offline, or the
-    // host page blocks the fetch), stream the recording straight from
-    // the CDN / GitHub raw as the element's src — media playback is
-    // not subject to the fetch CORS/CSP rules that can block loadAudio.
-    // Either way it is the deck's original recording, never a
-    // substitute voice.
-    const blobUrl = await loadAudio(file);
-    const candidates = [
-      ...(blobUrl ? [blobUrl] : []),
-      ...AUDIO_BASES.map((base) => base + encodeURIComponent(file)),
-    ];
-    const audio = getRecordingAudio();
-    for (const src of candidates) {
-      try {
-        audio.pause();
-        audio.src = src;
-        await audio.play();
-        recordingUnlocked = true;
-        // A recording is playing; make sure no TTS overlaps it.
-        try {
-          window.speechSynthesis?.cancel();
-        } catch {
-          // Ignore.
-        }
-        return;
-      } catch (error) {
-        if (error instanceof DOMException && error.name === "NotAllowedError") {
-          // Autoplay policy blocked this attempt (no gesture yet).
-          // Stay silent rather than switching to the TTS voice; the
-          // speaker button replays the original recording on tap.
-          return;
-        }
-        // Load/playback error on this source: try the next one.
-      }
-    }
+    const result = await playAudioUrls(
+      AUDIO_BASES.map((base) => base + encodeURIComponent(file)),
+    );
+    if (result !== "failed") return;
   }
   // Only when no recording source could play at all (e.g. the file is
   // genuinely missing) fall back to Japanese text-to-speech.
   speakJapanese(fallbackText);
 }
 
+// Bumped on every word-audio request so a syllable chain stops when
+// the learner moves on or taps another speaker.
+let wordAudioToken = 0;
+
+async function playChineseWord(word: Word) {
+  const token = ++wordAudioToken;
+  // Whole-word human recording first (hugolpz/audio-cmn, CC BY-SA).
+  const whole = await playAudioUrls(cmnWordUrls(word.headword));
+  if (whole !== "failed" || token !== wordAudioToken) return;
+  // No whole-word file: assemble it syllable by syllable from pinyin.
+  const syllables = cmnSyllableUrls(word.reading, word.headword);
+  if (syllables) {
+    for (const urls of syllables) {
+      if (token !== wordAudioToken) return;
+      const result = await playAudioUrls(urls, true);
+      if (result === "blocked") return;
+      if (result === "failed") break;
+      if (urls === syllables[syllables.length - 1]) return;
+    }
+  }
+  if (token === wordAudioToken) speakChinese(word.headword);
+}
+
 function playWordAudio(word: Word) {
-  // Chinese books have no recordings: zh-CN text-to-speech.
   if (word.direction === "zh") {
-    speakChinese(word.headword);
+    void playChineseWord(word);
     return;
   }
+  wordAudioToken += 1;
   void playRecording(word.audioFile, word.kana);
 }
 
@@ -1306,6 +1376,15 @@ function BookPicker({
           >
             Hanbi
           </a>{" "}
+          (CC BY-SA 4.0) ·{" "}
+          <a
+            href="https://github.com/hugolpz/audio-cmn"
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2"
+          >
+            audio-cmn
+          </a>{" "}
           (CC BY-SA 4.0)
           {t.sourceAdapted}
         </p>
@@ -1923,7 +2002,7 @@ function SpellingView({
 
   // Preload this round's recordings so the answer can play at once.
   useEffect(() => {
-    preloadAudio(queue.map((w) => w.audioFile));
+    preloadWordAudio(queue);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2102,7 +2181,7 @@ function SpellingView({
     setFlipInstant(true);
     const round = shuffleWords(pool).slice(0, SPELLING_ROUND_SIZE);
     setQueue(round);
-    preloadAudio(round.map((w) => w.audioFile));
+    preloadWordAudio(round);
     window.requestAnimationFrame(() =>
       window.requestAnimationFrame(() => setFlipInstant(false)),
     );
@@ -2750,7 +2829,7 @@ function DeckView({
   // Preload only this session's word recordings in the background.
   const initialQueue = useRef(queue).current;
   useEffect(() => {
-    preloadAudio(initialQueue.map((id) => allWords.get(id)?.audioFile));
+    preloadWordAudio(initialQueue.map((id) => allWords.get(id)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2772,7 +2851,7 @@ function DeckView({
           const replacement = result.replacement;
           setExtraWords((m) => new Map(m).set(replacement.id, replacement));
           setQueue((q) => (q.includes(replacement.id) ? q : [...q, replacement.id]));
-          preloadAudio([replacement.audioFile]);
+          preloadWordAudio([replacement]);
           setReplacementNote(true);
           if (noteTimer.current) window.clearTimeout(noteTimer.current);
           noteTimer.current = window.setTimeout(() => setReplacementNote(false), 2600);

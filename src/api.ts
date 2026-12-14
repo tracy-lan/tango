@@ -356,7 +356,8 @@ function toWord(book: Book, index: number, t: Tuple | HskTuple, p?: Progress): W
       exampleJa: h[5],
       exampleZh: h[6],
       freq: null,
-      // No recordings for Chinese words: pronunciation is zh-CN TTS.
+      // Chinese recordings are resolved from headword/pinyin at play
+      // time (src/cmnAudio.ts), not stored as a file name here.
       audioFile: null,
       exampleAudioFile: null,
     };
