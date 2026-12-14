@@ -4097,8 +4097,20 @@ function DeckView({
               )}
             </OneScreen.Fill>
 
-            {started && !finished && current && revealed && (
-              <footer className="px-5 pb-safe min-[900px]:mx-auto min-[900px]:w-full min-[900px]:max-w-[760px]">
+            {/* The grading footer is mounted for the whole card, front
+                and back, so its height is always reserved in the
+                one-screen column. Before the flip it is only invisible
+                (and its buttons disabled / out of the tab order): the
+                card above therefore keeps exactly the same size and
+                position after flipping instead of shrinking to make
+                room for the buttons. */}
+            {started && !finished && current && (
+              <footer
+                aria-hidden={!revealed}
+                className={`shrink-0 px-5 pb-safe min-[900px]:mx-auto min-[900px]:w-full min-[900px]:max-w-[760px] ${
+                  revealed ? "" : "invisible pointer-events-none"
+                }`}
+              >
                 {/* Generous space below the hints so the grading bar
                     never sits cramped against the bottom edge. */}
                 <div className="pb-7 pt-1">
@@ -4121,7 +4133,8 @@ function DeckView({
                           key={seg.grade}
                           type="button"
                           onClick={() => handleGradeTap(seg.grade)}
-                          disabled={pressedGrade != null}
+                          disabled={!revealed || pressedGrade != null}
+                          tabIndex={revealed ? 0 : -1}
                           aria-label={seg.aria}
                           aria-pressed={lit}
                           className={`py-4 text-[16px] font-semibold leading-tight transition-all duration-150 ${radius} ${
