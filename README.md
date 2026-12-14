@@ -22,8 +22,9 @@ Both directions share 开始背词 / 复习 / 拼写练习 / 已学词 / 错词�
 （学習スタート / 復習 / スペリング練習 / 学習済み単語 / 苦手単語帳）,
 memory-curve grading, daily genuinely-new-word goal, per-book
 progress, settings (language / goal / countdown / light-dark /
-card-front display checkboxes per direction — kana/romaji/speaker
-for Japanese, hanzi/pinyin/speaker for Chinese; card back always
+card-front display checkboxes for the current book's direction only
+— kana/romaji/speaker for Japanese, hanzi/pinyin/speaker for
+Chinese, both persisted; card back always
 complete), 3D
 flip cards with thickness, grading sound effects, and 思源黑体
 (Source Han Sans SC via Noto Sans SC).
