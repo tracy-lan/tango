@@ -88,6 +88,7 @@ const bodyText = async (page) =>
   check("picker JLPT section", text.includes("日本語を学ぶ · JLPT"));
   check("picker HSK section", text.includes("中国語を学ぶ · HSK"));
   check("picker HSK 1 300", text.includes("HSK 1 単語帳") && text.includes("300"));
+  check("picker HSK 6 1809", text.includes("HSK 6 単語帳") && text.includes("1,809"));
   check("picker attribution", text.includes("hsk3-vocabulary") && text.includes("Hanbi"));
   await page.getByRole("button", { name: /HSK 1 単語帳/ }).click();
   await page.waitForTimeout(700);
