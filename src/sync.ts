@@ -25,12 +25,14 @@ import {
   replaceLocalStore,
   storeHasProgress,
   subscribeToStoreSaves,
+  updateStoreProfile,
+  type Profile,
   type Store,
 } from "./api";
 import { loadSupabase, supabaseConfigured } from "./supabase";
 
 export type OAuthProvider = "google" | "github";
-export type SyncStatus = "unconfigured" | "signed-out" | "syncing" | "synced" | "error";
+export type SyncStatus = "unconfigured" | "checking" | "signed-out" | "syncing" | "synced" | "error";
 
 export interface SyncUser {
   id: string;
@@ -44,6 +46,10 @@ export interface AuthState {
   configured: boolean;
   user: SyncUser | null;
   status: SyncStatus;
+  /** Nickname / preset avatar from the synced store. */
+  profile: Profile;
+  /** Last sign-in error (e.g. from the OAuth redirect), if any. */
+  authError: string | null;
 }
 
 const OWNER_KEY = "tango-sync-owner";
@@ -53,7 +59,12 @@ const RETRY_MS = 15_000;
 let state: AuthState = {
   configured: supabaseConfigured,
   user: null,
-  status: supabaseConfigured ? "signed-out" : "unconfigured",
+  // "checking" until the initial session lookup / OAuth code
+  // exchange settles, so the header never flashes 登录 at a
+  // signed-in user returning from the provider.
+  status: supabaseConfigured ? "checking" : "unconfigured",
+  profile: {},
+  authError: null,
 };
 const listeners = new Set<(s: AuthState) => void>();
 let onStoreReplaced: (() => void) | null = null;
@@ -79,6 +90,17 @@ export function getAuthState(): AuthState {
 export function subscribeAuth(listener: (s: AuthState) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+function refreshProfile() {
+  const profile = getLocalStore().profile ?? {};
+  if (JSON.stringify(profile) !== JSON.stringify(state.profile)) setState({ profile });
+}
+
+/** Save nickname / preset avatar; syncs with the store when signed in. */
+export function updateProfile(patch: Profile) {
+  const profile = updateStoreProfile(patch);
+  setState({ profile });
 }
 
 function toSyncUser(user: User): SyncUser {
@@ -139,6 +161,7 @@ export function mergeStores(local: Store, cloud: Store): Store {
   }
   return {
     settings: cloud.settings,
+    profile: { ...cloud.profile, ...local.profile },
     progress,
     studyDays,
     savedAt: new Date().toISOString(),
@@ -281,13 +304,16 @@ async function initialSync(user: User) {
       if (decision.action === "use-cloud") {
         replaceLocalStore(decision.store, decision.savedAt);
         onStoreReplaced?.();
+        refreshProfile();
       } else if (decision.action === "merge") {
         replaceLocalStore(decision.store, decision.store.savedAt ?? new Date().toISOString());
         onStoreReplaced?.();
+        refreshProfile();
         if (!(await uploadStore(user.id))) throw new Error("merge upload failed");
       } else if (decision.action === "reset-upload") {
         replaceLocalStore(emptyStore(), new Date().toISOString());
         onStoreReplaced?.();
+        refreshProfile();
         if (!(await uploadStore(user.id))) throw new Error("reset upload failed");
       } else {
         if (!(await uploadStore(user.id))) throw new Error("import upload failed");
@@ -318,14 +344,19 @@ async function initialSync(user: User) {
   }
 }
 
-function handleSession(session: Session | null) {
+function handleSession(session: Session | null, event?: string) {
   const user = session?.user ?? null;
   if (!user) {
+    // Only an explicit sign-out (or our own signOut()) may clear a
+    // known user. INITIAL_SESSION / token events carrying a stale
+    // null session must not race the OAuth return and flip the UI
+    // back to 登录 — that was the reported bug.
+    if (currentUserId && event && event !== "SIGNED_OUT") return;
     currentUserId = null;
     initialSyncFor = null;
     if (uploadTimer) clearTimeout(uploadTimer);
     if (retryTimer) clearTimeout(retryTimer);
-    setState({ user: null, status: supabaseConfigured ? "signed-out" : "unconfigured" });
+    setState({ user: null, profile: {}, status: supabaseConfigured ? "signed-out" : "unconfigured" });
     return;
   }
   if (currentUserId === user.id && (initialSyncFor === user.id || initialSyncPromise)) {
@@ -333,6 +364,7 @@ function handleSession(session: Session | null) {
     return;
   }
   currentUserId = user.id;
+  refreshProfile();
   initialSyncPromise = initialSync(user).finally(() => {
     initialSyncPromise = null;
   });
@@ -345,7 +377,7 @@ export function initAuth(onReplaced: () => void) {
   if (initialized || !supabaseConfigured) return;
   initialized = true;
 
-  subscribeToStoreSaves(() => scheduleUpload());
+  subscribeToStoreSaves(() => { refreshProfile(); scheduleUpload(); });
   window.addEventListener("online", () => {
     if (currentUserId && state.status === "error") void runUpload();
   });
@@ -365,19 +397,72 @@ export function initAuth(onReplaced: () => void) {
   void (async () => {
     client = await loadSupabase();
     if (!client) return;
-    client.auth.onAuthStateChange((_event, session) => {
+    // Subscribe first so no event is missed, but handleSession
+    // ignores stale null sessions once a user is known.
+    client.auth.onAuthStateChange((event, session) => {
       // Defer: calling Supabase APIs synchronously inside this
       // callback can deadlock on the auth lock.
-      setTimeout(() => handleSession(session), 0);
-      // Drop OAuth ?code=/state params from the address bar once the
-      // session is established, so a refresh/share doesn't carry them.
-      if (session && /[?&](code|state)=/.test(window.location.search)) {
-        window.history.replaceState(null, "", window.location.pathname);
-      }
+      setTimeout(() => handleSession(session, event), 0);
     });
-    const { data } = await client.auth.getSession();
-    handleSession(data.session);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get("code");
+      const oauthError = params.get("error_description") ?? params.get("error");
+      if (oauthError) {
+        setState({ authError: oauthError });
+        stripAuthParams();
+      } else if (code) {
+        // Returning from Google/GitHub: exchange the PKCE code
+        // explicitly and await it BEFORE reading the session.
+        // (detectSessionInUrl is off; relying on it raced the
+        // initial getSession()/INITIAL_SESSION null and left the
+        // header showing 登录 after a successful login.)
+        const { data, error } = await client.auth.exchangeCodeForSession(code);
+        if (error) {
+          setState({ authError: error.message });
+        } else if (data.session) {
+          handleSession(data.session, "SIGNED_IN");
+          stripAuthParams(); // only once the session exists
+          return;
+        }
+      }
+      // Implicit-flow fallback (#access_token=…), if ever used.
+      if (window.location.hash.includes("access_token=")) {
+        const hash = new URLSearchParams(window.location.hash.slice(1));
+        const accessToken = hash.get("access_token");
+        const refreshToken = hash.get("refresh_token");
+        if (accessToken && refreshToken) {
+          const { data, error } = await client.auth.setSession({
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          });
+          if (!error && data.session) {
+            handleSession(data.session, "SIGNED_IN");
+            stripAuthParams();
+            return;
+          }
+          if (error) setState({ authError: error.message });
+        }
+      }
+      const { data, error } = await client.auth.getSession();
+      if (error) setState({ authError: error.message });
+      handleSession(data.session, "INITIAL_SESSION");
+      if (!data.session && state.status === "checking") {
+        setState({ status: "signed-out" });
+      }
+    } catch (e) {
+      setState({
+        authError: e instanceof Error ? e.message : "登录状态检查失败",
+        status: currentUserId ? state.status : "signed-out",
+      });
+    }
   })();
+}
+
+function stripAuthParams() {
+  if (/[?#&](code|state|error|error_description|access_token|refresh_token)=/.test(window.location.href)) {
+    window.history.replaceState(null, "", window.location.pathname);
+  }
 }
 
 /** Redirect to Google/GitHub via Supabase. Returns an error message or null. */
@@ -402,5 +487,5 @@ export async function signOut(): Promise<void> {
   // owner marker stays too, so a different account signing in next
   // won't import it (see decideSync).
   await client?.auth.signOut();
-  handleSession(null);
+  handleSession(null, "SIGNED_OUT");
 }

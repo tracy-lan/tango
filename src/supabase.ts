@@ -31,7 +31,10 @@ export function loadSupabase(): Promise<SupabaseClient | null> {
         // complete the Google/GitHub OAuth redirect back to the app.
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true,
+        // Manual handling in sync.ts: explicit PKCE code exchange
+        // before the first getSession(), so a stale null-session
+        // event can never race and wipe the signed-in state.
+        detectSessionInUrl: false,
         flowType: "pkce",
       },
     }),

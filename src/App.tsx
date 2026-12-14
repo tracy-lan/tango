@@ -28,6 +28,7 @@ import {
   signInWithProvider,
   signOut,
   subscribeAuth,
+  updateProfile,
   type AuthState,
   type OAuthProvider,
 } from "./sync";
@@ -791,11 +792,60 @@ function HomeView({
 }
 
 /* -------------------------------- Account --------------------------------- */
+/* Preset avatars: simple white motifs on soft colours, no emoji. */
+const AVATAR_PRESETS: { id: string; label: string; bg: string; path: string }[] = [
+  { id: "sakura", label: "樱花", bg: "#f2a7bb", path: "M24 8c2.6 3.4 2.6 7.6 0 11-2.6-3.4-2.6-7.6 0-11Zm11.3 5.7c-.5 4.3-3 7.5-7.1 8.7.5-4.3 3-7.5 7.1-8.7ZM12.7 13.7c4.1 1.2 6.6 4.4 7.1 8.7-4.1-1.2-6.6-4.4-7.1-8.7ZM17 34.5c1.8-3.9 5.2-6 9.4-5.9-1.8 3.9-5.2 6-9.4 5.9Zm14 0c-4.2.1-7.6-2-9.4-5.9 4.2-.1 7.6 2 9.4 5.9Z" },
+  { id: "wave", label: "海浪", bg: "#5b8def", path: "M6 30c5-6 10-6 15 0s10 6 15 0v6c-5 6-10 6-15 0s-10-6-15 0v-6Zm0-12c5-6 10-6 15 0s10 6 15 0v6c-5 6-10 6-15 0s-10-6-15 0v-6Z" },
+  { id: "mountain", label: "山", bg: "#3aa79b", path: "M4 38 19 14l7 10 5-6 13 20H4Zm24.5-16.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" },
+  { id: "sun", label: "太阳", bg: "#f0a13c", path: "M24 14a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0-10 2.5 6h-5L24 4Zm0 40-2.5-6h5L24 44ZM4 24l6-2.5v5L4 24Zm40 0-6 2.5v-5l6 2.5ZM9.9 9.9l5.6 2.8-3.5 3.5L9.9 9.9Zm28.2 28.2-5.6-2.8 3.5-3.5 2.1 6.3Zm0-28.2-2.1 6.3-3.5-3.5 5.6-2.8ZM9.9 38.1l2.1-6.3 3.5 3.5-5.6 2.8Z" },
+  { id: "leaf", label: "叶子", bg: "#62b26a", path: "M38 10C24 10 12 20 11 34c-.1 2 1 3 3 3 14-1 24-13 24-27Zm-4.5 4.5C28 24 21 31 14.5 35.5 19 28 26 21 33.5 14.5Z" },
+  { id: "moon", label: "月亮", bg: "#5a5fb8", path: "M33 6a18 18 0 1 0 9 27A20 20 0 0 1 33 6Zm7.5 2 1.3 3.2L45 12.5l-3.2 1.3L40.5 17l-1.3-3.2L36 12.5l3.2-1.3L40.5 8Z" },
+  { id: "star", label: "星星", bg: "#9a6bd8", path: "m24 5 5.6 12.4L43 19l-10 9 2.8 13.2L24 34.4l-11.8 6.8L15 28 5 19l13.4-1.6L24 5Z" },
+  { id: "book", label: "书", bg: "#d8735f", path: "M24 13c-3-2.7-7.5-3.8-14-3.8v27c6.5 0 11 1.1 14 3.8 3-2.7 7.5-3.8 14-3.8v-27c-6.5 0-11 1.1-14 3.8Zm0 4.2v18.4c-2.8-2-6.4-3-10.5-3.2V15.2c4.1.2 7.7 1.2 10.5 3Zm3.5 15.2V17.2c2.8-1.8 6.4-2.8 10.5-3v18.2c-4.1.2-7.7 1.2-10.5 3Z" },
+];
+
+function PresetAvatar({ id, size }: { id: string; size: number }) {
+  const preset = AVATAR_PRESETS.find((a) => a.id === id) ?? AVATAR_PRESETS[0];
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true" className="shrink-0 rounded-full">
+      <circle cx="24" cy="24" r="24" fill={preset.bg} />
+      <path d={preset.path} fill="#fff" opacity="0.95" />
+    </svg>
+  );
+}
+
+function UserAvatar({ auth, size }: { auth: AuthState; size: number }) {
+  const user = auth.user!;
+  if (auth.profile.avatar) return <PresetAvatar id={auth.profile.avatar} size={size} />;
+  if (user.avatarUrl)
+    return (
+      <img src={user.avatarUrl} alt="" width={size} height={size}
+        className="shrink-0 rounded-full object-cover" referrerPolicy="no-referrer" />
+    );
+  const name = auth.profile.nickname || user.name;
+  return (
+    <span aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.45 }}
+      className="flex shrink-0 items-center justify-center rounded-full bg-[var(--accent)] font-semibold text-[var(--on-accent)]">
+      {name.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
 
 // Header account entry: 登录 when signed out, avatar + name when in.
 function AccountButton({ auth, onClick }: { auth: AuthState; onClick: () => void }) {
   const user = auth.user;
   if (!user) {
+    if (auth.status === "checking") {
+      // Session lookup / OAuth return still settling: neutral
+      // placeholder instead of flashing 登录 at a signed-in user.
+      return (
+        <span aria-label="正在检查登录状态"
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)]">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--dim)] border-t-transparent" />
+        </span>
+      );
+    }
     return (
       <button
         type="button"
@@ -808,29 +858,16 @@ function AccountButton({ auth, onClick }: { auth: AuthState; onClick: () => void
       </button>
     );
   }
+  const displayName = auth.profile.nickname || user.name;
   return (
     <button
       type="button"
       onClick={onClick}
-      aria-label={`账号 ${user.name}，查看同步状态`}
+      aria-label={`账号 ${displayName}，编辑资料与同步状态`}
       className="flex h-9 max-w-[150px] items-center gap-2 rounded-full bg-[var(--surface)] py-1 pl-1 pr-3 text-sm font-medium text-[var(--text-2)]"
     >
-      {user.avatarUrl ? (
-        <img
-          src={user.avatarUrl}
-          alt=""
-          className="h-7 w-7 shrink-0 rounded-full object-cover"
-          referrerPolicy="no-referrer"
-        />
-      ) : (
-        <span
-          aria-hidden="true"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[13px] font-semibold text-[var(--on-accent)]"
-        >
-          {user.name.slice(0, 1).toUpperCase()}
-        </span>
-      )}
-      <span className="truncate">{user.name}</span>
+      <UserAvatar auth={auth} size={28} />
+      <span className="truncate">{displayName}</span>
     </button>
   );
 }
@@ -857,7 +894,10 @@ function GitHubLogo() {
 function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void }) {
   const [busy, setBusy] = useState<OAuthProvider | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [nickname, setNickname] = useState(auth.profile.nickname ?? "");
+  const [savedNote, setSavedNote] = useState(false);
   const user = auth.user;
+  const displayName = auth.profile.nickname || user?.name || "";
 
   const signIn = async (provider: OAuthProvider) => {
     if (busy) return;
@@ -908,24 +948,67 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
         {user ? (
           <div className="pb-4 pt-4">
             <div className="flex items-center gap-3.5">
-              {user.avatarUrl ? (
-                <img
-                  src={user.avatarUrl}
-                  alt=""
-                  className="h-12 w-12 shrink-0 rounded-full object-cover"
-                  referrerPolicy="no-referrer"
-                />
-              ) : (
-                <span
-                  aria-hidden="true"
-                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-lg font-semibold text-[var(--on-accent)]"
-                >
-                  {user.name.slice(0, 1).toUpperCase()}
-                </span>
-              )}
+              <UserAvatar auth={auth} size={48} />
               <div className="min-w-0">
-                <p className="truncate font-semibold">{user.name}</p>
+                <p className="truncate font-semibold">{displayName}</p>
                 {user.email && <p className="truncate text-sm text-[var(--dim)]">{user.email}</p>}
+              </div>
+            </div>
+
+            <div className="mt-5">
+              <label htmlFor="tango-nickname" className="text-sm font-medium text-[var(--text-2)]">
+                昵称
+              </label>
+              <div className="mt-2 flex gap-2">
+                <input
+                  id="tango-nickname"
+                  value={nickname}
+                  onChange={(e) => { setNickname(e.target.value); setSavedNote(false); }}
+                  placeholder={user.name}
+                  maxLength={24}
+                  className="min-w-0 flex-1 rounded-2xl bg-[var(--surface-2)] px-4 py-3 text-[var(--text)] outline-none placeholder:text-[var(--dim)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => { updateProfile({ nickname }); setSavedNote(true); }}
+                  className="shrink-0 rounded-2xl bg-[var(--accent)] px-4 py-3 font-medium text-[var(--on-accent)]"
+                >
+                  保存
+                </button>
+              </div>
+              {savedNote && <p className="mt-2 text-xs text-[var(--dim)]" role="status">已保存，会同步到你的其他设备。</p>}
+            </div>
+
+            <div className="mt-5">
+              <p className="text-sm font-medium text-[var(--text-2)]">头像</p>
+              <div className="mt-2.5 flex flex-wrap gap-2.5">
+                {AVATAR_PRESETS.map((preset) => {
+                  const selected = auth.profile.avatar === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-label={`选择${preset.label}头像`}
+                      aria-pressed={selected}
+                      onClick={() => updateProfile({ avatar: preset.id })}
+                      className={`rounded-full p-0.5 ${selected ? "ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--surface)]" : ""}`}
+                    >
+                      <PresetAvatar id={preset.id} size={44} />
+                    </button>
+                  );
+                })}
+                {user.avatarUrl && (
+                  <button
+                    type="button"
+                    aria-label="使用账号头像"
+                    aria-pressed={!auth.profile.avatar}
+                    onClick={() => updateProfile({ avatar: "" })}
+                    className={`rounded-full p-0.5 ${!auth.profile.avatar ? "ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--surface)]" : ""}`}
+                  >
+                    <img src={user.avatarUrl} alt="" width={44} height={44}
+                      className="rounded-full object-cover" referrerPolicy="no-referrer" />
+                  </button>
+                )}
               </div>
             </div>
             <p className="mt-4 text-sm leading-relaxed text-[var(--dim)]" role="status">
@@ -981,9 +1064,9 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
                 同步尚未配置（缺少 Supabase 环境变量），当前进度只保存在本机。
               </p>
             )}
-            {error && (
+            {(error || auth.authError) && (
               <p role="alert" className="mt-3 text-center text-sm font-medium text-[#e5484d]">
-                {error}
+                {error ?? `登录未完成：${auth.authError}`}
               </p>
             )}
           </div>

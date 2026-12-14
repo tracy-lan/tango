@@ -92,8 +92,16 @@ interface Progress {
   skippedDay: string | null;
 }
 
+export interface Profile {
+  nickname?: string;
+  /** Preset avatar id chosen in the profile sheet (see App.tsx). */
+  avatar?: string;
+}
+
 export interface Store {
   settings: Settings;
+  /** Display profile, synced with the rest of the store. */
+  profile?: Profile;
   progress: Record<string, Progress>;
   studyDays: Record<string, { seconds: number; reviews: number; wordsSeen: number }>;
   // ISO timestamp of the last real change to this store. Cloud sync
@@ -134,8 +142,17 @@ export function normalizeStore(raw: unknown): Store | null {
   for (const [key, value] of Object.entries(parsed.studyDays)) {
     if (value && typeof value === "object") studyDays[key] = value;
   }
+  const rawProfile = (parsed as Partial<Store>).profile;
+  const profile: Profile = {};
+  if (rawProfile && typeof rawProfile === "object") {
+    if (typeof rawProfile.nickname === "string" && rawProfile.nickname.trim())
+      profile.nickname = rawProfile.nickname.trim().slice(0, 24);
+    if (typeof rawProfile.avatar === "string" && rawProfile.avatar)
+      profile.avatar = rawProfile.avatar;
+  }
   return {
     settings: { ...emptyStore().settings, ...parsed.settings },
+    ...(Object.keys(profile).length ? { profile } : {}),
     progress,
     studyDays,
     ...(typeof parsed.savedAt === "string" ? { savedAt: parsed.savedAt } : {}),
@@ -165,6 +182,20 @@ export function subscribeToStoreSaves(listener: StoreSaveListener): () => void {
 
 export function getLocalStore(): Store {
   return loadStore();
+}
+
+/** Update nickname / preset avatar; saves + notifies so sync uploads it. */
+export function updateStoreProfile(patch: Profile): Profile {
+  const store = loadStore();
+  const profile: Profile = { ...store.profile, ...patch };
+  if (profile.nickname !== undefined) {
+    profile.nickname = profile.nickname.trim().slice(0, 24);
+    if (!profile.nickname) delete profile.nickname;
+  }
+  if (profile.avatar !== undefined && !profile.avatar) delete profile.avatar;
+  store.profile = Object.keys(profile).length ? profile : undefined;
+  saveStore(store);
+  return profile;
 }
 
 /**
