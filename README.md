@@ -2,17 +2,28 @@
 
 Live: https://tango-lac.vercel.app
 
-Tango, Japanese JLPT vocabulary flashcard app with spaced repetition —
-standalone web version, deployable to Vercel (or any static host)
-without Muse.
+Tango, vocabulary flashcard app with spaced repetition — standalone
+web version, deployable to Vercel (or any static host) without Muse.
+Two learning directions, with a 中文 / 日本語 UI language setting
+(default 中文， synced with the account):
 
-Five vocabulary books (N5 807 / N4 757 / N3 1,818 / N2 3,214 /
-N1 4,058 words), 开始背词 / 复习 / 拼写练习 / 已学词 / 错词本，
-memory-curve grading （不认识 / 模糊 / 认识 / 已掌握）, daily
-genuinely-new-word goal, settings (goal / countdown / light-dark),
-3D flip cards with thickness, grading sound effects, 思源黑体
-(Source Han Sans SC via Noto Sans SC), and original pronunciation
-recordings streamed lazily from the source deck's CDN.
+- **Learn Japanese** (for Chinese speakers): five JLPT books
+  (N5 807 / N4 757 / N3 1,818 / N2 3,214 / N1 4,058 words), card front
+  kana + romaji, back kanji, pitch accent, Chinese meaning, example,
+  original pronunciation recordings streamed lazily from the source
+  deck's CDN.
+- **Learn Chinese** (for Japanese speakers, reverse direction):
+  HSK 1–3 books (300 / 200 / 500 words, HSK 3.0 syllabus), card front
+  hanzi + pinyin, back Japanese meaning, Chinese example with Japanese
+  translation, pronunciation via zh-CN text-to-speech. Spelling
+  practice accepts hanzi or pinyin (tone marks optional).
+
+Both directions share 开始背词 / 复习 / 拼写练习 / 已学词 / 错词本
+（学習スタート / 復習 / スペリング練習 / 学習済み単語 / 苦手単語帳）,
+memory-curve grading, daily genuinely-new-word goal, per-book
+progress, settings (language / goal / countdown / light-dark), 3D
+flip cards with thickness, grading sound effects, and 思源黑体
+(Source Han Sans SC via Noto Sans SC).
 
 ## How it differs from the Muse version
 
@@ -28,10 +39,27 @@ the Supabase env vars below — the app is purely local exactly as
 before, and clearing site data resets that device's copy. See
 "Login + synced progress" for setup.
 
-Word data: egg rolls JLPT 一万词 deck
-(https://github.com/5mdld/anki-jlpt-decks), CC BY-NC 4.0 —
-non-commercial use, attribution required. Audio streams from that
-repo via jsDelivr/GitHub raw at runtime; none is redistributed here.
+## Word data
+
+- JLPT: egg rolls JLPT 一万词 deck
+  (https://github.com/5mdld/anki-jlpt-decks), CC BY-NC 4.0 —
+  non-commercial use, attribution required. Audio streams from that
+  repo via jsDelivr/GitHub raw at runtime; none is redistributed here.
+- HSK 1–3: base data from itsyujay/hsk3-vocabulary
+  (https://github.com/itsyujay/hsk3-vocabulary), CC BY 4.0 — HSK 3.0
+  (2025 syllabus) hanzi, pinyin, part of speech, English definition
+  and Chinese example sentence per word. Credit: "HSK 3.0 word data:
+  hsk3-vocabulary by Yujay (hanzidrill.com/open-data), CC BY 4.0."
+  No complete open-licensed HSK dataset with Japanese meanings
+  exists, so the Japanese glosses and example translations in
+  `src/data/hskbooks.ts` were authored for Tango from each record's
+  English definition/example (sense-disambiguated, including
+  false-friend and particle/measure-word handling), seeded and
+  cross-checked against Hanbi Japanese meanings
+  (https://hanbi.apps.air.build/data/, CC BY-SA 4.0). The resulting
+  Japanese gloss/example data is therefore **CC BY-SA 4.0**;
+  regenerate with `scripts/build_hsk_data.py`. Not affiliated with
+  CLEC. HSK 4–6 are not included yet.
 
 ## Develop
 
@@ -40,6 +68,7 @@ bun install
 bun run build     # -> dist/ (static files)
 bun run dev       # rebuild on change; serve dist/ with any static server
 bun run typecheck
+bun scripts/check-data.mjs   # catalog sizes vs src/api.ts
 ```
 
 ## Login + synced progress (Supabase)
