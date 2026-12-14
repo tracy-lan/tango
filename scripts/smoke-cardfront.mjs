@@ -1,7 +1,8 @@
 // Smoke test card-front display checkboxes against built dist/:
-// settings sections render -> uncheck romaji + pronunciation (JA) ->
-// persisted in store -> deck front has no romaji line / no speaker ->
-// back still complete. Also guard: last text element disabled.
+// only the current book direction's section renders (JLPT -> JA,
+// HSK -> ZH) -> uncheck romaji + pronunciation (JA) -> persisted in
+// store (both directions kept) -> deck front has no romaji line / no
+// speaker -> back still complete. Also guard: last text disabled.
 // Usage: bun run build && node scripts/smoke-cardfront.mjs
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
@@ -51,13 +52,13 @@ await page.getByText("开始背词").waitFor({ timeout: 15000 });
 await page.getByRole("button", { name: "打开设置" }).click();
 await page.getByText("日语卡片正面").waitFor({ timeout: 5000 });
 check("JA section", await page.getByText("日语卡片正面").isVisible());
-check("ZH section", await page.getByText("中文卡片正面").isVisible());
+check("ZH section hidden on JLPT book", (await page.getByText("中文卡片正面").count()) === 0);
 
 const boxes = page.locator('input[type="checkbox"]');
-check("6 checkboxes", (await boxes.count()) === 6);
+check("3 checkboxes", (await boxes.count()) === 3);
 check("all default checked", await boxes.evaluateAll((els) => els.every((e) => e.checked)));
 
-// Order: JA kana, pronunciation, romaji; ZH pronunciation, hanzi, pinyin.
+// Order: JA kana, pronunciation, romaji.
 await boxes.nth(2).click(); // romaji off
 await page.waitForTimeout(400);
 await boxes.nth(1).click(); // JA pronunciation off
@@ -94,6 +95,22 @@ await page.waitForTimeout(1000);
 const back = page.locator(".card-face-back");
 check("back speaker present", (await back.locator("button").count()) >= 2);
 console.log("BACK:", (await back.innerText()).replace(/\s+/g, " ").slice(0, 200));
+
+// Switch current book to HSK: only ZH section shows, JA choices kept.
+await page.evaluate(() => {
+  const s = JSON.parse(localStorage.getItem("tango-standalone-v1"));
+  s.settings.currentBook = "HSK1";
+  localStorage.setItem("tango-standalone-v1", JSON.stringify(s));
+});
+await page.goto(base, { waitUntil: "networkidle" });
+await page.getByText("开始背词").waitFor({ timeout: 15000 });
+await page.getByRole("button", { name: "打开设置" }).click();
+await page.getByText("中文卡片正面").waitFor({ timeout: 5000 });
+check("ZH section on HSK book", await page.getByText("中文卡片正面").isVisible());
+check("JA section hidden on HSK book", (await page.getByText("日语卡片正面").count()) === 0);
+check("3 ZH checkboxes", (await page.locator('input[type="checkbox"]').count()) === 3);
+const stored2 = JSON.parse(await page.evaluate(() => localStorage.getItem("tango-standalone-v1")));
+check("JA choices retained", stored2.settings.cardFront.ja.romaji === false);
 
 check("no page errors", errors.length === 0);
 if (errors.length) console.log(errors);
