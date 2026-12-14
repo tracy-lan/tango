@@ -28,7 +28,7 @@ export function loadSupabase(): Promise<SupabaseClient | null> {
     createClient(url, anonKey, {
       auth: {
         // Keep the user signed in across visits on this device, and
-        // complete the Google/GitHub OAuth redirect back to the app.
+        // complete the GitHub/Discord OAuth redirect back to the app.
         persistSession: true,
         autoRefreshToken: true,
         // Manual handling in sync.ts: explicit PKCE code exchange

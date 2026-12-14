@@ -5,7 +5,7 @@
 // the word catalogs are bundled (lazily, per book) and all user state
 // — progress, settings, study days — persists in localStorage, which
 // stays the offline cache / source of truth on this device. When the
-// user signs in (Google/GitHub via Supabase, see src/sync.ts) the
+// user signs in (GitHub/Discord via Supabase, see src/sync.ts) the
 // whole store additionally syncs to their Supabase `user_state` row;
 // signed out (or with no Supabase env configured) everything works
 // exactly as the purely local version did.

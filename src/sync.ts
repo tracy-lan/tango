@@ -1,4 +1,4 @@
-// Google/GitHub OAuth login (Supabase Auth) + whole-store cloud sync.
+// GitHub/Discord OAuth login (Supabase Auth) + whole-store cloud sync.
 //
 // The local store in src/api.ts stays the on-device source of truth
 // and offline cache. When signed in, the same store JSON is mirrored
@@ -31,7 +31,7 @@ import {
 } from "./api";
 import { loadSupabase, supabaseConfigured } from "./supabase";
 
-export type OAuthProvider = "google" | "github";
+export type OAuthProvider = "github" | "discord";
 export type SyncStatus = "unconfigured" | "checking" | "signed-out" | "syncing" | "synced" | "error";
 
 export interface SyncUser {
@@ -412,7 +412,7 @@ export function initAuth(onReplaced: () => void) {
         setState({ authError: oauthError });
         stripAuthParams();
       } else if (code) {
-        // Returning from Google/GitHub: exchange the PKCE code
+        // Returning from GitHub/Discord: exchange the PKCE code
         // explicitly and await it BEFORE reading the session.
         // (detectSessionInUrl is off; relying on it raced the
         // initial getSession()/INITIAL_SESSION null and left the
@@ -465,7 +465,7 @@ function stripAuthParams() {
   }
 }
 
-/** Redirect to Google/GitHub via Supabase. Returns an error message or null. */
+/** Redirect to GitHub/Discord via Supabase. Returns an error message or null. */
 export async function signInWithProvider(provider: OAuthProvider): Promise<string | null> {
   const supabase = client ?? (await loadSupabase());
   if (!supabase) return "同步未配置";

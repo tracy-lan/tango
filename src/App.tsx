@@ -476,7 +476,7 @@ export function App() {
   const [today] = useState(todayKey);
   const [view, setView] = useState<View>({ kind: "home" });
   const queryClient = useQueryClient();
-  // Google/GitHub login + cloud sync (src/sync.ts). Inert when the
+  // GitHub/Discord login + cloud sync (src/sync.ts). Inert when the
   // build has no Supabase env: auth.configured is false and the app
   // behaves exactly like the purely local version.
   const [auth, setAuth] = useState<AuthState>(getAuthState);
@@ -1012,13 +1012,10 @@ function AccountButton({ auth, t, onClick }: { auth: AuthState; t: Strings; onCl
   );
 }
 
-function GoogleLogo() {
+function DiscordLogo() {
   return (
-    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" className="shrink-0">
-      <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z" />
-      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
-      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.6 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
-      <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z" />
+    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0" fill="currentColor">
+      <path d="M20.32 4.37a19.8 19.8 0 0 0-4.93-1.51 13.78 13.78 0 0 0-.64 1.28 18.27 18.27 0 0 0-5.5 0 13.78 13.78 0 0 0-.64-1.28h-.05A19.74 19.74 0 0 0 3.64 4.37C.53 9.05-.32 13.58.1 18.06a19.9 19.9 0 0 0 6.04 3.03c.49-.66.93-1.37 1.3-2.1a12.9 12.9 0 0 1-2.05-.98c.17-.12.34-.25.5-.38a14.2 14.2 0 0 0 12.22 0c.16.13.33.26.5.38-.65.39-1.34.72-2.05.98.37.73.81 1.44 1.3 2.1a19.84 19.84 0 0 0 6.04-3.03c.5-5.18-.84-9.68-3.58-13.69ZM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.42s.95-2.42 2.16-2.42c1.21 0 2.18 1.1 2.16 2.42 0 1.34-.95 2.42-2.16 2.42Zm7.97 0c-1.18 0-2.15-1.08-2.15-2.42s.95-2.42 2.15-2.42c1.22 0 2.18 1.1 2.16 2.42 0 1.34-.94 2.42-2.16 2.42Z" />
     </svg>
   );
 }
@@ -1153,10 +1150,10 @@ function AccountSheet({ auth, t, onClose }: { auth: AuthState; t: Strings; onClo
             </div>
             <p className="mt-4 text-sm leading-relaxed text-[var(--dim)]" role="status">
               {syncText}
-              {user.provider === "google"
-                ? t.providerAccount("Google")
-                : user.provider === "github"
-                  ? t.providerAccount("GitHub")
+              {user.provider === "github"
+                ? t.providerAccount("GitHub")
+                : user.provider === "discord"
+                  ? t.providerAccount("Discord")
                   : ""}
             </p>
             <button
@@ -1183,20 +1180,20 @@ function AccountSheet({ auth, t, onClose }: { auth: AuthState; t: Strings; onClo
               <button
                 type="button"
                 disabled={!auth.configured || busy !== null}
-                onClick={() => void signIn("google")}
-                className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)] transition-opacity disabled:opacity-45"
-              >
-                <GoogleLogo />
-                {busy === "google" ? t.redirecting : t.providerLogin("Google")}
-              </button>
-              <button
-                type="button"
-                disabled={!auth.configured || busy !== null}
                 onClick={() => void signIn("github")}
                 className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)] transition-opacity disabled:opacity-45"
               >
                 <GitHubLogo />
                 {busy === "github" ? t.redirecting : t.providerLogin("GitHub")}
+              </button>
+              <button
+                type="button"
+                disabled={!auth.configured || busy !== null}
+                onClick={() => void signIn("discord")}
+                className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[#5865F2] px-4 py-3 font-medium text-white transition-opacity disabled:opacity-45"
+              >
+                <DiscordLogo />
+                {busy === "discord" ? t.redirecting : t.providerLogin("Discord")}
               </button>
             </div>
             {!auth.configured && (
@@ -2186,10 +2183,10 @@ function MeView({
               {user?.email && <p className="truncate text-sm text-[var(--dim)]">{user.email}</p>}
               <p className="mt-0.5 text-sm text-[var(--dim)]" role="status">
                 {syncText}
-                {user?.provider === "google"
-                  ? t.providerAccount("Google")
-                  : user?.provider === "github"
-                    ? t.providerAccount("GitHub")
+                {user?.provider === "github"
+                  ? t.providerAccount("GitHub")
+                  : user?.provider === "discord"
+                    ? t.providerAccount("Discord")
                     : ""}
               </p>
             </div>
