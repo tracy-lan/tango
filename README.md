@@ -41,7 +41,7 @@ The Muse version stores progress server-side (SQLite via
 same action logic runs in the browser (`src/api.ts`) and progress,
 settings, and study days persist in **localStorage** on each device.
 
-Optionally, signing in with **Google or GitHub** (Supabase Auth, no
+Optionally, signing in with **GitHub or Discord** (Supabase Auth, no
 email/password login) syncs that same data to the account, so phone
 and webpage share one progress. Signed out — or in a build without
 the Supabase env vars below — the app is purely local exactly as
@@ -93,7 +93,7 @@ bun scripts/check-data.mjs   # catalog sizes vs src/api.ts
 
 ## Login + synced progress (Supabase)
 
-Login is Google/GitHub OAuth only. Each user's whole store
+Login is GitHub/Discord OAuth only. Each user's whole store
 (progress, settings, study days) is mirrored to one row in
 `public.user_state`, protected by row-level security so users can
 only read/write their own row. localStorage remains the on-device
@@ -109,12 +109,15 @@ One-time setup:
 2. Create the table: dashboard → SQL Editor → New query → paste
    [`supabase/schema.sql`](supabase/schema.sql) → Run.
 3. Enable the providers: dashboard → Authentication → Providers.
-   - **Google**: create an OAuth client in Google Cloud Console
-     (APIs & Services → Credentials → OAuth client ID → Web
-     application). Authorized redirect URI:
+   - **Discord**: Discord Developer Portal
+     (https://discord.com/developers/applications) → New
+     Application → OAuth2. Add redirect:
      `https://<project-ref>.supabase.co/auth/v1/callback`.
-     Paste the client ID/secret into the Supabase Google provider
-     and enable it.
+     Copy the Client ID and Client Secret (OAuth2 → Client
+     Information; reset the secret if it is not shown) into the
+     Supabase Discord provider and enable it. Supabase requests
+     the default `identify` and `email` scopes — no extra scopes
+     or bot permissions are needed.
    - **GitHub**: GitHub → Settings → Developer settings → OAuth
      Apps → New OAuth App. Authorization callback URL:
      `https://<project-ref>.supabase.co/auth/v1/callback`.
@@ -138,7 +141,7 @@ One-time setup:
      two values; `bun run build` picks them up.
 
 Without those two env vars the build is local-only: the 登录 button
-still shows, but the Google/GitHub buttons are disabled with a note
+still shows, but the GitHub/Discord buttons are disabled with a note
 that sync is not configured.
 
 ## Deploy to Vercel
