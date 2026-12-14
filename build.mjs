@@ -16,7 +16,20 @@ async function build() {
     splitting: true,
     minify: true,
     target: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: {
+      "process.env.NODE_ENV": '"production"',
+      // Supabase login/sync config, baked in at build time from the
+      // environment (Vercel env vars, or a local .env — Bun loads it
+      // automatically). Empty when unset: the app then runs purely
+      // local with login disabled. The anon key is public by design
+      // (RLS protects the data); never inject the service_role key.
+      "import.meta.env.VITE_SUPABASE_URL": JSON.stringify(
+        process.env.VITE_SUPABASE_URL ?? "",
+      ),
+      "import.meta.env.VITE_SUPABASE_ANON_KEY": JSON.stringify(
+        process.env.VITE_SUPABASE_ANON_KEY ?? "",
+      ),
+    },
     plugins: [tailwind],
   });
   if (!result.success) {
@@ -38,6 +51,11 @@ async function build() {
   for (const out of result.outputs) {
     console.log(`${out.path}  ${(out.size / 1024).toFixed(1)} KiB`);
   }
+  console.log(
+    process.env.VITE_SUPABASE_URL && process.env.VITE_SUPABASE_ANON_KEY
+      ? "Supabase sync: configured (login enabled)"
+      : "Supabase sync: not configured (local-only build)",
+  );
 }
 
 await build();
