@@ -59,7 +59,13 @@ before, and clearing site data resets that device's copy. See
   (https://hanbi.apps.air.build/data/, CC BY-SA 4.0). The resulting
   Japanese gloss/example data is therefore **CC BY-SA 4.0**;
   regenerate with `scripts/build_hsk_data.py`. Not affiliated with
-  CLEC. HSK 4–6 are not included yet.
+  CLEC. HSK 4–6 are not included yet. Chinese pronunciation uses
+  human recordings from hugolpz/audio-cmn
+  (https://github.com/hugolpz/audio-cmn), CC BY-SA 4.0 — whole-word
+  HSK recordings by Yue Tan, single-syllable recordings by Chen
+  Wang — streamed via jsDelivr/GitHub raw at runtime (whole word
+  first, then syllable-by-syllable from pinyin, then zh-CN TTS;
+  example sentences stay TTS). None is redistributed here.
 
 ## Develop
 
