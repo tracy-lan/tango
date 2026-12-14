@@ -12,14 +12,28 @@
 //
 // Scheduling/quota semantics are ported 1:1 from server/src/actions.ts.
 
-export type Book = "N5" | "N4" | "N3" | "N2" | "N1";
-const BOOKS: Book[] = ["N5", "N4", "N3", "N2", "N1"];
+import type { Direction, UiLanguage } from "./i18n";
+
+export type JlptBook = "N5" | "N4" | "N3" | "N2" | "N1";
+export type HskBook = "HSK1" | "HSK2" | "HSK3";
+/** JLPT books teach Japanese; HSK books teach Chinese (reverse). */
+export type Book = JlptBook | HskBook;
+const BOOKS: Book[] = [
+  "N5", "N4", "N3", "N2", "N1",
+  "HSK1", "HSK2", "HSK3",
+];
+export const bookDirection = (book: Book): Direction =>
+  book.startsWith("HSK") ? "zh" : "ja";
+// Sizes must match src/data/* catalogs; scripts/check-data.mjs verifies.
 const BOOK_SIZES: Record<Book, number> = {
   N5: 807,
   N4: 757,
   N3: 1818,
   N2: 3214,
   N1: 4058,
+  HSK1: 300,
+  HSK2: 200,
+  HSK3: 500,
 };
 // Word ids are the 1-based position within their book (shown as No.<id>
 // in the UI, as in the Muse version). Progress is keyed "BOOK:id".
@@ -30,6 +44,22 @@ type Grade = "unknown" | "fuzzy" | "known" | "mastered";
 export interface Word {
   id: number;
   book: Book;
+  /** Language being learned in this word's book. */
+  direction: Direction;
+  /** Headword in the target language (kanji form / hanzi). */
+  headword: string;
+  /** Reading shown on the card front (kana / pinyin with tone marks). */
+  reading: string;
+  /** Latin transcription (romaji / toneless pinyin). */
+  romanization: string;
+  /** Meaning in the learner's language (Chinese for JLPT, Japanese for HSK). */
+  meaning: string;
+  /** Example sentence in the target language (may be empty). */
+  example: string;
+  /** Example translation (may be empty). */
+  exampleMeaning: string;
+  // Legacy JLPT-shaped aliases, kept so existing views keep working;
+  // for HSK words they mirror headword/reading/romanization/meaning.
   kanji: string;
   kana: string;
   romaji: string;
@@ -54,11 +84,13 @@ export interface Settings {
   countdownSeconds: number;
   appearance: "light" | "dark";
   currentBook: Book;
+  /** UI language; synced with the rest of the store. */
+  language: UiLanguage;
 }
 
 export interface Overview {
   settings: Settings;
-  books: { book: Book; total: number; learned: number; mastered: number }[];
+  books: { book: Book; direction: Direction; total: number; learned: number; mastered: number }[];
   total: number;
   remaining: number;
   queuedCount: number;
@@ -115,7 +147,7 @@ const DAY_MS = 86_400_000;
 const KNOWN_INTERVAL_DAYS = [3, 7, 14, 30];
 
 export const emptyStore = (): Store => ({
-  settings: { dailyGoal: 20, countdownSeconds: 5, appearance: "light", currentBook: "N3" },
+  settings: { dailyGoal: 20, countdownSeconds: 5, appearance: "light", currentBook: "N3", language: "zh" },
   progress: {},
   studyDays: {},
 });
@@ -150,8 +182,12 @@ export function normalizeStore(raw: unknown): Store | null {
     if (typeof rawProfile.avatar === "string" && rawProfile.avatar)
       profile.avatar = rawProfile.avatar;
   }
+  const mergedSettings = { ...emptyStore().settings, ...parsed.settings };
+  if (!BOOKS.includes(mergedSettings.currentBook)) mergedSettings.currentBook = "N3";
+  if (mergedSettings.language !== "ja" && mergedSettings.language !== "zh")
+    mergedSettings.language = "zh";
   return {
-    settings: { ...emptyStore().settings, ...parsed.settings },
+    settings: mergedSettings,
     ...(Object.keys(profile).length ? { profile } : {}),
     progress,
     studyDays,
@@ -259,47 +295,93 @@ type Tuple = readonly [
   string, string, string, string | null, string, string, string, string,
   string | null, string | null, string | null,
 ];
+// HSK tuple: [hanzi, pinyin (tone marks), pinyin (toneless), partOfSpeech,
+// meaningJa, exampleZh, exampleJa]. See src/data/hskbooks.ts header.
+type HskTuple = readonly [string, string, string, string, string, string, string];
 
-const catalogCache = new Map<Book, Promise<readonly Tuple[]>>();
+const catalogCache = new Map<Book, Promise<readonly (Tuple | HskTuple)[]>>();
 
-function loadCatalog(book: Book): Promise<readonly Tuple[]> {
+function loadCatalog(book: Book): Promise<readonly (Tuple | HskTuple)[]> {
   let p = catalogCache.get(book);
   if (!p) {
     p = (async () => {
+      if (bookDirection(book) === "zh") {
+        const m = await import("./data/hskbooks");
+        const map = {
+          HSK1: m.HSK1_WORDS, HSK2: m.HSK2_WORDS, HSK3: m.HSK3_WORDS,
+        };
+        return map[book as HskBook] as readonly HskTuple[];
+      }
       if (book === "N3") {
         const m = await import("./data/n3words");
         return m.N3_WORDS as readonly Tuple[];
       }
       const m = await import("./data/jlptbooks");
       const map = { N5: m.N5_WORDS, N4: m.N4_WORDS, N2: m.N2_WORDS, N1: m.N1_WORDS };
-      return map[book] as readonly Tuple[];
+      return map[book as Exclude<JlptBook, "N3">] as readonly Tuple[];
     })();
     catalogCache.set(book, p);
   }
   return p;
 }
 
-function toWord(book: Book, index: number, t: Tuple, p?: Progress): Word {
-  return {
+function toWord(book: Book, index: number, t: Tuple | HskTuple, p?: Progress): Word {
+  const base = {
     id: index + 1,
     book,
-    kanji: t[0],
-    kana: t[1],
-    romaji: t[2],
-    accent: t[3],
-    pos: t[4],
-    meaningZh: t[5],
-    exampleJa: t[6],
-    exampleZh: t[7],
-    freq: t[8],
-    audioFile: t[9],
-    exampleAudioFile: t[10],
-    state: p?.state ?? "queued",
+    state: p?.state ?? ("queued" as State),
     stage: p?.stage ?? 0,
     dueAt: p?.dueAt ?? null,
     knownCount: p?.knownCount ?? 0,
     unknownCount: p?.unknownCount ?? 0,
     fuzzyCount: p?.fuzzyCount ?? 0,
+  };
+  if (bookDirection(book) === "zh") {
+    const h = t as HskTuple;
+    return {
+      ...base,
+      direction: "zh",
+      headword: h[0],
+      reading: h[1],
+      romanization: h[2],
+      meaning: h[4],
+      example: h[5],
+      exampleMeaning: h[6],
+      kanji: h[0],
+      kana: h[1],
+      romaji: h[2],
+      accent: null,
+      pos: h[3],
+      meaningZh: h[4],
+      exampleJa: h[5],
+      exampleZh: h[6],
+      freq: null,
+      // No recordings for Chinese words: pronunciation is zh-CN TTS.
+      audioFile: null,
+      exampleAudioFile: null,
+    };
+  }
+  const j = t as Tuple;
+  return {
+    ...base,
+    direction: "ja",
+    headword: j[0],
+    reading: j[1],
+    romanization: j[2],
+    meaning: j[5],
+    example: j[6],
+    exampleMeaning: j[7],
+    kanji: j[0],
+    kana: j[1],
+    romaji: j[2],
+    accent: j[3],
+    pos: j[4],
+    meaningZh: j[5],
+    exampleJa: j[6],
+    exampleZh: j[7],
+    freq: j[8],
+    audioFile: j[9],
+    exampleAudioFile: j[10],
   };
 }
 
@@ -388,7 +470,7 @@ async function getOverview(args: { today: string }): Promise<Overview> {
       if (p.state === "learning" || p.state === "review" || p.state === "mastered") learned += 1;
       if (p.state === "mastered") mastered += 1;
     }
-    return { book, total: BOOK_SIZES[book], learned, mastered };
+    return { book, direction: bookDirection(book), total: BOOK_SIZES[book], learned, mastered };
   });
 
   const catalog = await loadCatalog(currentBook);
@@ -549,6 +631,7 @@ async function updateSettings(args: {
   dailyGoal: number;
   countdownSeconds: number;
   appearance: "light" | "dark";
+  language?: UiLanguage;
 }): Promise<{ settings: Settings }> {
   const store = loadStore();
   store.settings = {
@@ -556,6 +639,7 @@ async function updateSettings(args: {
     dailyGoal: args.dailyGoal,
     countdownSeconds: args.countdownSeconds,
     appearance: args.appearance,
+    language: args.language ?? store.settings.language ?? "zh",
   };
   trimPendingToGoal(store, args.today, args.dailyGoal, store.settings.currentBook);
   await topUpNewWords(store, args.today, store.settings.currentBook);
@@ -581,7 +665,7 @@ async function importN3Deck(args: { today: string }) {
     total: catalog.length,
     imported: false,
     matched: 0,
-    withAudio: catalog.filter((w) => w[9]).length,
+    withAudio: catalog.filter((w) => (w as Tuple)[9]).length,
   };
 }
 

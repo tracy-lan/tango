@@ -21,7 +21,8 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { api, type ApiResponse } from "./api";
+import { api, bookDirection, type ApiResponse, type Book } from "./api";
+import { STRINGS, type Direction, type Strings, type UiLanguage } from "./i18n";
 import {
   getAuthState,
   initAuth,
@@ -44,15 +45,26 @@ const COUNTDOWN_OPTIONS = [0, 3, 5, 8, 10] as const;
 type DailyGoal = (typeof DAILY_GOAL_OPTIONS)[number];
 type CountdownSeconds = (typeof COUNTDOWN_OPTIONS)[number];
 
-const PARTITION_META: Record<PartitionKey, { title: string }> = {
-  new: { title: "单词初记" },
-  learning: { title: "强化复习" },
-  // Words on the longer part of the memory curve. No home button opens
-  // this deck directly any more — 已学词 lists everything studied
-  // instead — but 开始背词 still falls back to these cards once today's
-  // new and trouble words are done.
-  review: { title: "记忆回顾" },
-};
+// Partition titles in the current UI language. Words on the longer
+// part of the memory curve (review) have no home button any more —
+// the studied-words list covers them — but the start button still
+// falls back to these cards once new/trouble words are done.
+function partitionTitle(t: Strings, partition: PartitionKey): string {
+  return partition === "new"
+    ? t.partitionNew
+    : partition === "learning"
+      ? t.partitionLearning
+      : t.partitionReview;
+}
+
+/** "JLPT N3 单词书" / "HSK 1 単語帳" in the current UI language. */
+function bookTitle(t: Strings, book: Book): string {
+  return bookDirection(book) === "zh"
+    ? `HSK ${book.slice(3)} ${t.wordBook}`
+    : `JLPT ${book} ${t.wordBook}`;
+}
+const bookExam = (book: Book) => (bookDirection(book) === "zh" ? "HSK" : "JLPT");
+const bookLevel = (book: Book) => (bookDirection(book) === "zh" ? book.slice(3) : book);
 
 function todayKey(): string {
   const d = new Date();
@@ -69,21 +81,24 @@ function formatDuration(totalSeconds: number): string {
   return `${m}' ${String(rest).padStart(2, "0")}"`;
 }
 
-function speakJapanese(text: string) {
+function speak(text: string, lang: "ja-JP" | "zh-CN") {
   try {
     const synth = window.speechSynthesis;
     if (!synth) return;
     synth.cancel();
     const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = "ja-JP";
+    utter.lang = lang;
     utter.rate = 0.85;
-    const voice = synth.getVoices().find((v) => v.lang.toLowerCase().startsWith("ja"));
+    const prefix = lang.slice(0, 2);
+    const voice = synth.getVoices().find((v) => v.lang.toLowerCase().startsWith(prefix));
     if (voice) utter.voice = voice;
     synth.speak(utter);
   } catch {
     // Speech is a nicety; never let it break a study session.
   }
 }
+const speakJapanese = (text: string) => speak(text, "ja-JP");
+const speakChinese = (text: string) => speak(text, "zh-CN");
 
 /*
  * Original deck recordings, loaded lazily. Audio files live in the source
@@ -242,10 +257,19 @@ async function playRecording(file: string | null, fallbackText: string) {
 }
 
 function playWordAudio(word: Word) {
+  // Chinese books have no recordings: zh-CN text-to-speech.
+  if (word.direction === "zh") {
+    speakChinese(word.headword);
+    return;
+  }
   void playRecording(word.audioFile, word.kana);
 }
 
 function playExampleAudio(word: Word) {
+  if (word.direction === "zh") {
+    if (word.example) speakChinese(word.example);
+    return;
+  }
   void playRecording(word.exampleAudioFile, word.exampleJa);
 }
 
@@ -396,6 +420,26 @@ export function App() {
     queryKey: ["overview", today],
     queryFn: () => api.getOverview({ today }),
   });
+  // UI language （中文/日本語）: saved in synced settings; local override
+  // previews the switch instantly, localStorage covers loading screen.
+  const [langOverride, setLangOverride] = useState<UiLanguage | null>(null);
+  const [cachedLang] = useState<UiLanguage>(() => {
+    try {
+      return window.localStorage.getItem("tango-language") === "ja" ? "ja" : "zh";
+    } catch {
+      return "zh";
+    }
+  });
+  const lang: UiLanguage = langOverride ?? overview.data?.settings.language ?? cachedLang;
+  const t = STRINGS[lang];
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("tango-language", lang);
+    } catch {
+      // Loading-screen nicety only.
+    }
+    document.documentElement.lang = lang === "ja" ? "ja" : "zh-CN";
+  }, [lang]);
 
   const theme: Appearance = themeOverride ?? overview.data?.settings.appearance ?? cachedTheme;
   useEffect(() => {
@@ -409,20 +453,20 @@ export function App() {
   if (overview.isPending) {
     return (
       <div data-theme={theme} className="flex min-h-screen items-center justify-center bg-[var(--bg)] text-[var(--dim)]">
-        正在加载词卡…
+        {t.loading}
       </div>
     );
   }
   if (overview.error || !overview.data) {
     return (
       <div data-theme={theme} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[var(--bg)] px-6 text-center text-[var(--text)]">
-        <p>词卡加载失败，请重试。</p>
+        <p>{t.loadFail}</p>
         <button
           type="button"
           className="rounded-full bg-[var(--surface)] px-5 py-2"
           onClick={() => overview.refetch()}
         >
-          重新加载
+          {t.reload}
         </button>
       </div>
     );
@@ -475,21 +519,25 @@ export function App() {
           autoStart={view.autoStart ?? false}
           data={data}
           today={today}
+          t={t}
+          lang={lang}
           onExit={() => setView({ kind: "home" })}
           onContinue={() => continueLearning(view.session ?? 0)}
           canContinue={canContinue}
           onThemeChange={setThemeOverride}
+          onLanguageChange={setLangOverride}
         />
       ) : view.kind === "wordList" ? (
         <WordListView
           list={view.list}
           data={data}
+          t={t}
           onBack={() => setView({ kind: "home" })}
         />
       ) : view.kind === "spelling" ? (
-        <SpellingView data={data} today={today} onExit={() => setView({ kind: "home" })} />
+        <SpellingView data={data} today={today} t={t} onExit={() => setView({ kind: "home" })} />
       ) : (
-        <HomeView data={data} today={today} auth={auth} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} />
+        <HomeView data={data} today={today} auth={auth} t={t} lang={lang} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} onLanguageChange={setLangOverride} />
       )}
     </div>
   );
@@ -501,15 +549,22 @@ function HomeView({
   data,
   today,
   auth,
+  t,
+  lang,
   onOpen,
   onThemeChange,
+  onLanguageChange,
 }: {
   data: Overview;
   today: string;
   auth: AuthState;
+  t: Strings;
+  lang: UiLanguage;
   onOpen: (v: View) => void;
   onThemeChange: (t: Appearance | null) => void;
+  onLanguageChange: (l: UiLanguage | null) => void;
 }) {
+  const direction = bookDirection(data.settings.currentBook);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [bookPickerOpen, setBookPickerOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -528,12 +583,12 @@ function HomeView({
     newDeck.length > 0 ? "new" : troubleDeck.length > 0 ? "learning" : reviewDeck.length > 0 ? "review" : null;
   const startSubtitle =
     startPartition === "new"
-      ? `今日新词 ${newDeck.length} 词 · 今日新学 ${data.today.newLearned}/${data.today.goal}`
+      ? t.newToday(newDeck.length, data.today.newLearned, data.today.goal)
       : startPartition === "learning"
-        ? "今日新词已学完 · 先复习难记的词"
+        ? t.newDoneTrouble
         : startPartition === "review"
-          ? "今日新词已学完 · 回顾已学词"
-          : "暂时没有可学的单词";
+          ? t.newDoneReview
+          : t.noWords;
   // Current vocabulary book progress: words already gone through are the
   // ones graded at least once （复习中 + 记忆中 + 已掌握）; words still
   // queued or pending in 单词初记 have not been gone through yet.
@@ -557,11 +612,11 @@ function HomeView({
           <div className="flex items-center justify-between pt-3">
             <h1 className="text-[22px] font-semibold tracking-wide">Tango</h1>
             <div className="flex items-center gap-2">
-              <AccountButton auth={auth} onClick={() => setAccountOpen(true)} />
+              <AccountButton auth={auth} t={t} onClick={() => setAccountOpen(true)} />
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                aria-label="打开设置"
+                aria-label={t.openSettings}
                 className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]"
               >
                 <Settings size={18} aria-hidden="true" />
@@ -570,7 +625,7 @@ function HomeView({
           </div>
 
           <section
-            aria-label="当前词书与今日学习统计"
+            aria-label={t.bookStatsAria}
             className="mt-4 rounded-3xl bg-[var(--surface)] px-4 py-4 shadow-[var(--panel-shadow)]"
           >
             <div className="flex gap-4">
@@ -580,36 +635,36 @@ function HomeView({
                 className="relative flex w-16 shrink-0 flex-col items-center justify-center self-stretch overflow-hidden rounded-l-md rounded-r-xl bg-[var(--accent)] px-2 py-3 text-center text-[var(--on-accent)]"
               >
                 <span className="absolute inset-y-0 left-1.5 w-px bg-white/40" />
-                <span className="text-[10px] font-semibold tracking-[0.3em]">JLPT</span>
-                <span className="mt-1 text-[28px] font-bold leading-none">{currentBook}</span>
-                <span className="mt-1.5 text-[11px] tracking-[0.2em]">单词书</span>
+                <span className="text-[10px] font-semibold tracking-[0.3em]">{bookExam(currentBook)}</span>
+                <span className="mt-1 text-[28px] font-bold leading-none">{bookLevel(currentBook)}</span>
+                <span className="mt-1.5 text-[11px] tracking-[0.2em]">{t.wordBook}</span>
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-lg font-semibold leading-tight">JLPT {currentBook} 单词书</h2>
+                  <h2 className="text-lg font-semibold leading-tight">{bookTitle(t, currentBook)}</h2>
                   <button
                     type="button"
                     onClick={() => setBookPickerOpen(true)}
-                    aria-label="更换词书"
+                    aria-label={t.changeBookAria}
                     className="flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-3 py-1.5 text-sm font-medium text-[var(--text-2)]"
                   >
                     <ArrowLeftRight size={15} aria-hidden="true" />
-                    换词书
+                    {t.changeBook}
                   </button>
                 </div>
                 <div className="mt-3 flex items-baseline justify-between gap-2">
                   <p className="text-sm text-[var(--dim)]">
-                    已学过{" "}
+                    {t.learned}{" "}
                     <span className="text-base font-semibold tabular-nums text-[var(--text)]">
                       {wentThrough}
                     </span>{" "}
-                    / {data.total} 词
+                    / {t.wordsUnit(data.total)}
                   </p>
                   <p className="text-sm font-medium tabular-nums text-[var(--accent)]">{bookPct}%</p>
                 </div>
                 <div
                   role="progressbar"
-                  aria-label={`词书进度，已学过 ${wentThrough} / ${data.total} 词`}
+                  aria-label={t.bookProgressAria(wentThrough, data.total)}
                   aria-valuemin={0}
                   aria-valuemax={data.total}
                   aria-valuenow={wentThrough}
@@ -628,23 +683,23 @@ function HomeView({
                 <dd className="text-[15px] font-semibold tabular-nums">
                   {data.today.newLearned}/{data.today.goal}
                 </dd>
-                <dt className="mt-0.5 text-xs text-[var(--dim)]">今日新学</dt>
+                <dt className="mt-0.5 text-xs text-[var(--dim)]">{t.todayNew}</dt>
               </div>
               <div>
                 <dd className="text-[15px] font-semibold tabular-nums">{data.today.reviews}</dd>
-                <dt className="mt-0.5 text-xs text-[var(--dim)]">今日记忆</dt>
+                <dt className="mt-0.5 text-xs text-[var(--dim)]">{t.todayMemory}</dt>
               </div>
               <div>
                 <dd className="text-[15px] font-semibold tabular-nums">
                   {formatDuration(data.today.seconds)}
                 </dd>
-                <dt className="mt-0.5 text-xs text-[var(--dim)]">今日时长</dt>
+                <dt className="mt-0.5 text-xs text-[var(--dim)]">{t.todayTime}</dt>
               </div>
             </dl>
           </section>
 
           <OneScreen.Fill>
-            <section aria-label="开始学习" className="flex h-full flex-col gap-3 py-4">
+            <section aria-label={t.startSectionAria} className="flex h-full flex-col gap-3 py-4">
               {/* The one obvious place to press to begin: 开始背词 —
                   white like the rest, standing out by its blue play
                   icon and larger title rather than sheer size. It sits
@@ -655,9 +710,7 @@ function HomeView({
                 type="button"
                 disabled={startPartition == null}
                 aria-label={
-                  startPartition == null
-                    ? "开始背词，暂时没有可学的单词"
-                    : `开始背词，${startSubtitle}`
+                  startPartition == null ? t.startNoneAria : t.startAria(startSubtitle)
                 }
                 onClick={() => {
                   if (startPartition)
@@ -673,7 +726,7 @@ function HomeView({
                 </span>
                 <span className="min-w-0">
                   <span className="block text-[26px] font-bold leading-tight tracking-wide">
-                    开始背词
+                    {t.start}
                   </span>
                   <span className="mt-0.5 block text-sm font-medium tabular-nums text-[var(--dim)]">
                     {startSubtitle}
@@ -687,9 +740,7 @@ function HomeView({
                 type="button"
                 disabled={troubleDeck.length === 0}
                 aria-label={
-                  troubleDeck.length === 0
-                    ? "复习，暂无需要复习的词"
-                    : `复习不认识和模糊的词，${troubleDeck.length} 词待复习`
+                  troubleDeck.length === 0 ? t.reviewNoneAria : t.reviewAria(troubleDeck.length)
                 }
                 onClick={() => onOpen({ kind: "deck", partition: "learning", autoStart: true })}
                 className="flex min-h-0 flex-[0.94] items-center gap-4 rounded-[28px] bg-[var(--surface)] px-6 py-4 text-left shadow-[var(--panel-shadow)] transition-opacity disabled:opacity-45"
@@ -702,11 +753,11 @@ function HomeView({
                   <Dumbbell size={24} aria-hidden="true" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[22px] font-bold leading-tight tracking-wide">复习</span>
+                  <span className="block text-[22px] font-bold leading-tight tracking-wide">{t.review}</span>
                   <span className="mt-0.5 block text-sm tabular-nums text-[var(--dim)]">
                     {troubleDeck.length === 0
-                      ? "暂无需要复习的词"
-                      : `不认识和模糊的词 · ${troubleDeck.length} 词待复习`}
+                      ? t.reviewNone
+                      : t.reviewSub(troubleDeck.length)}
                   </span>
                 </span>
                 <ChevronRight size={22} aria-hidden="true" className="shrink-0 text-[var(--faint)]" />
@@ -721,8 +772,8 @@ function HomeView({
                   disabled={spellingPool.length === 0}
                   aria-label={
                     spellingPool.length === 0
-                      ? "拼写练习，暂时没有可练习的词"
-                      : `拼写练习，看中文写日语，共 ${spellingPool.length} 词可选`
+                      ? t.spellingNoneAria
+                      : t.spellingAria(spellingPool.length, direction)
                   }
                   onClick={() => onOpen({ kind: "spelling" })}
                   className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-2 py-3 text-center shadow-[var(--panel-shadow)] transition-opacity disabled:opacity-45"
@@ -737,12 +788,12 @@ function HomeView({
                   >
                     <Keyboard size={20} aria-hidden="true" />
                   </span>
-                  <span className="text-[16px] font-semibold leading-tight tracking-wide">拼写练习</span>
-                  <span className="text-[13px] text-[var(--dim)]">看中文写日语</span>
+                  <span className="text-[16px] font-semibold leading-tight tracking-wide">{t.spelling}</span>
+                  <span className="text-[13px] text-[var(--dim)]">{t.spellingSub(direction)}</span>
                 </button>
                 <button
                   type="button"
-                  aria-label={`已学词，查看已学的所有单词，共 ${data.learnedCount} 词`}
+                  aria-label={t.studiedAria(data.learnedCount)}
                   onClick={() => onOpen({ kind: "wordList", list: "studied" })}
                   className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-2 py-3 text-center shadow-[var(--panel-shadow)]"
                 >
@@ -753,12 +804,12 @@ function HomeView({
                   >
                     <BookOpen size={20} aria-hidden="true" />
                   </span>
-                  <span className="text-[16px] font-semibold leading-tight tracking-wide">已学词</span>
-                  <span className="text-sm tabular-nums text-[var(--dim)]">{data.learnedCount} 词</span>
+                  <span className="text-[16px] font-semibold leading-tight tracking-wide">{t.studied}</span>
+                  <span className="text-sm tabular-nums text-[var(--dim)]">{t.wordsUnit(data.learnedCount)}</span>
                 </button>
                 <button
                   type="button"
-                  aria-label={`错词本，点过不认识或模糊的词，共 ${mistakesCount} 词，按出错次数排序`}
+                  aria-label={t.mistakesAria(mistakesCount)}
                   onClick={() => onOpen({ kind: "wordList", list: "mistakes" })}
                   className="flex min-h-0 flex-col items-center justify-center gap-1.5 rounded-[28px] bg-[var(--surface)] px-2 py-3 text-center shadow-[var(--panel-shadow)]"
                 >
@@ -772,8 +823,8 @@ function HomeView({
                   >
                     <NotebookPen size={20} aria-hidden="true" />
                   </span>
-                  <span className="text-[16px] font-semibold leading-tight tracking-wide">错词本</span>
-                  <span className="text-sm tabular-nums text-[var(--dim)]">{mistakesCount} 词</span>
+                  <span className="text-[16px] font-semibold leading-tight tracking-wide">{t.mistakes}</span>
+                  <span className="text-sm tabular-nums text-[var(--dim)]">{t.wordsUnit(mistakesCount)}</span>
                 </button>
               </div>
             </section>
@@ -781,27 +832,27 @@ function HomeView({
         </main>
       </OneScreen>
       {settingsOpen && (
-        <SettingsPanel data={data} today={today} onClose={() => setSettingsOpen(false)} onThemeChange={onThemeChange} />
+        <SettingsPanel data={data} today={today} t={t} lang={lang} onClose={() => setSettingsOpen(false)} onThemeChange={onThemeChange} onLanguageChange={onLanguageChange} />
       )}
       {bookPickerOpen && (
-        <BookPicker data={data} today={today} onClose={() => setBookPickerOpen(false)} />
+        <BookPicker data={data} today={today} t={t} onClose={() => setBookPickerOpen(false)} />
       )}
-      {accountOpen && <AccountSheet auth={auth} onClose={() => setAccountOpen(false)} />}
+      {accountOpen && <AccountSheet auth={auth} t={t} onClose={() => setAccountOpen(false)} />}
     </div>
   );
 }
 
 /* -------------------------------- Account --------------------------------- */
 /* Preset avatars: simple white motifs on soft colours, no emoji. */
-const AVATAR_PRESETS: { id: string; label: string; bg: string; path: string }[] = [
-  { id: "sakura", label: "樱花", bg: "#f2a7bb", path: "M24 8c2.6 3.4 2.6 7.6 0 11-2.6-3.4-2.6-7.6 0-11Zm11.3 5.7c-.5 4.3-3 7.5-7.1 8.7.5-4.3 3-7.5 7.1-8.7ZM12.7 13.7c4.1 1.2 6.6 4.4 7.1 8.7-4.1-1.2-6.6-4.4-7.1-8.7ZM17 34.5c1.8-3.9 5.2-6 9.4-5.9-1.8 3.9-5.2 6-9.4 5.9Zm14 0c-4.2.1-7.6-2-9.4-5.9 4.2-.1 7.6 2 9.4 5.9Z" },
-  { id: "wave", label: "海浪", bg: "#5b8def", path: "M6 30c5-6 10-6 15 0s10 6 15 0v6c-5 6-10 6-15 0s-10-6-15 0v-6Zm0-12c5-6 10-6 15 0s10 6 15 0v6c-5 6-10 6-15 0s-10-6-15 0v-6Z" },
-  { id: "mountain", label: "山", bg: "#3aa79b", path: "M4 38 19 14l7 10 5-6 13 20H4Zm24.5-16.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" },
-  { id: "sun", label: "太阳", bg: "#f0a13c", path: "M24 14a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0-10 2.5 6h-5L24 4Zm0 40-2.5-6h5L24 44ZM4 24l6-2.5v5L4 24Zm40 0-6 2.5v-5l6 2.5ZM9.9 9.9l5.6 2.8-3.5 3.5L9.9 9.9Zm28.2 28.2-5.6-2.8 3.5-3.5 2.1 6.3Zm0-28.2-2.1 6.3-3.5-3.5 5.6-2.8ZM9.9 38.1l2.1-6.3 3.5 3.5-5.6 2.8Z" },
-  { id: "leaf", label: "叶子", bg: "#62b26a", path: "M38 10C24 10 12 20 11 34c-.1 2 1 3 3 3 14-1 24-13 24-27Zm-4.5 4.5C28 24 21 31 14.5 35.5 19 28 26 21 33.5 14.5Z" },
-  { id: "moon", label: "月亮", bg: "#5a5fb8", path: "M33 6a18 18 0 1 0 9 27A20 20 0 0 1 33 6Zm7.5 2 1.3 3.2L45 12.5l-3.2 1.3L40.5 17l-1.3-3.2L36 12.5l3.2-1.3L40.5 8Z" },
-  { id: "star", label: "星星", bg: "#9a6bd8", path: "m24 5 5.6 12.4L43 19l-10 9 2.8 13.2L24 34.4l-11.8 6.8L15 28 5 19l13.4-1.6L24 5Z" },
-  { id: "book", label: "书", bg: "#d8735f", path: "M24 13c-3-2.7-7.5-3.8-14-3.8v27c6.5 0 11 1.1 14 3.8 3-2.7 7.5-3.8 14-3.8v-27c-6.5 0-11 1.1-14 3.8Zm0 4.2v18.4c-2.8-2-6.4-3-10.5-3.2V15.2c4.1.2 7.7 1.2 10.5 3Zm3.5 15.2V17.2c2.8-1.8 6.4-2.8 10.5-3v18.2c-4.1.2-7.7 1.2-10.5 3Z" },
+const AVATAR_PRESETS: { id: string; bg: string; path: string }[] = [
+  { id: "sakura", bg: "#f2a7bb", path: "M24 8c2.6 3.4 2.6 7.6 0 11-2.6-3.4-2.6-7.6 0-11Zm11.3 5.7c-.5 4.3-3 7.5-7.1 8.7.5-4.3 3-7.5 7.1-8.7ZM12.7 13.7c4.1 1.2 6.6 4.4 7.1 8.7-4.1-1.2-6.6-4.4-7.1-8.7ZM17 34.5c1.8-3.9 5.2-6 9.4-5.9-1.8 3.9-5.2 6-9.4 5.9Zm14 0c-4.2.1-7.6-2-9.4-5.9 4.2-.1 7.6 2 9.4 5.9Z" },
+  { id: "wave", bg: "#5b8def", path: "M6 30c5-6 10-6 15 0s10 6 15 0v6c-5 6-10 6-15 0s-10-6-15 0v-6Zm0-12c5-6 10-6 15 0s10 6 15 0v6c-5 6-10 6-15 0s-10-6-15 0v-6Z" },
+  { id: "mountain", bg: "#3aa79b", path: "M4 38 19 14l7 10 5-6 13 20H4Zm24.5-16.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z" },
+  { id: "sun", bg: "#f0a13c", path: "M24 14a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0-10 2.5 6h-5L24 4Zm0 40-2.5-6h5L24 44ZM4 24l6-2.5v5L4 24Zm40 0-6 2.5v-5l6 2.5ZM9.9 9.9l5.6 2.8-3.5 3.5L9.9 9.9Zm28.2 28.2-5.6-2.8 3.5-3.5 2.1 6.3Zm0-28.2-2.1 6.3-3.5-3.5 5.6-2.8ZM9.9 38.1l2.1-6.3 3.5 3.5-5.6 2.8Z" },
+  { id: "leaf", bg: "#62b26a", path: "M38 10C24 10 12 20 11 34c-.1 2 1 3 3 3 14-1 24-13 24-27Zm-4.5 4.5C28 24 21 31 14.5 35.5 19 28 26 21 33.5 14.5Z" },
+  { id: "moon", bg: "#5a5fb8", path: "M33 6a18 18 0 1 0 9 27A20 20 0 0 1 33 6Zm7.5 2 1.3 3.2L45 12.5l-3.2 1.3L40.5 17l-1.3-3.2L36 12.5l3.2-1.3L40.5 8Z" },
+  { id: "star", bg: "#9a6bd8", path: "m24 5 5.6 12.4L43 19l-10 9 2.8 13.2L24 34.4l-11.8 6.8L15 28 5 19l13.4-1.6L24 5Z" },
+  { id: "book", bg: "#d8735f", path: "M24 13c-3-2.7-7.5-3.8-14-3.8v27c6.5 0 11 1.1 14 3.8 3-2.7 7.5-3.8 14-3.8v-27c-6.5 0-11 1.1-14 3.8Zm0 4.2v18.4c-2.8-2-6.4-3-10.5-3.2V15.2c4.1.2 7.7 1.2 10.5 3Zm3.5 15.2V17.2c2.8-1.8 6.4-2.8 10.5-3v18.2c-4.1.2-7.7 1.2-10.5 3Z" },
 ];
 
 function PresetAvatar({ id, size }: { id: string; size: number }) {
@@ -833,14 +884,14 @@ function UserAvatar({ auth, size }: { auth: AuthState; size: number }) {
 
 
 // Header account entry: 登录 when signed out, avatar + name when in.
-function AccountButton({ auth, onClick }: { auth: AuthState; onClick: () => void }) {
+function AccountButton({ auth, t, onClick }: { auth: AuthState; t: Strings; onClick: () => void }) {
   const user = auth.user;
   if (!user) {
     if (auth.status === "checking") {
       // Session lookup / OAuth return still settling: neutral
       // placeholder instead of flashing 登录 at a signed-in user.
       return (
-        <span aria-label="正在检查登录状态"
+        <span aria-label={t.checkingLogin}
           className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)]">
           <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--dim)] border-t-transparent" />
         </span>
@@ -850,11 +901,11 @@ function AccountButton({ auth, onClick }: { auth: AuthState; onClick: () => void
       <button
         type="button"
         onClick={onClick}
-        aria-label="登录，同步学习进度"
+        aria-label={t.loginAria}
         className="flex h-9 items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 text-sm font-medium text-[var(--text-2)]"
       >
         <User size={16} aria-hidden="true" />
-        登录
+        {t.login}
       </button>
     );
   }
@@ -863,7 +914,7 @@ function AccountButton({ auth, onClick }: { auth: AuthState; onClick: () => void
     <button
       type="button"
       onClick={onClick}
-      aria-label={`账号 ${displayName}，编辑资料与同步状态`}
+      aria-label={t.accountAria(displayName)}
       className="flex h-9 max-w-[150px] items-center gap-2 rounded-full bg-[var(--surface)] py-1 pl-1 pr-3 text-sm font-medium text-[var(--text-2)]"
     >
       <UserAvatar auth={auth} size={28} />
@@ -891,7 +942,7 @@ function GitHubLogo() {
   );
 }
 
-function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void }) {
+function AccountSheet({ auth, t, onClose }: { auth: AuthState; t: Strings; onClose: () => void }) {
   const [busy, setBusy] = useState<OAuthProvider | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nickname, setNickname] = useState(auth.profile.nickname ?? "");
@@ -908,17 +959,17 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
       // On success the browser redirects to the provider, so only an
       // error ever returns here.
       setBusy(null);
-      setError("登录失败，请重试");
+      setError(t.loginFail);
     }
   };
 
   const syncText =
     auth.status === "syncing"
-      ? "同步中…"
+      ? t.syncing
       : auth.status === "synced"
-        ? "学习进度已同步"
+        ? t.synced
         : auth.status === "error"
-          ? "同步失败，进度已保存在本机，稍后自动重试"
+          ? t.syncFail
           : "";
 
   return (
@@ -926,7 +977,7 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
       className="fixed inset-0 z-20 flex items-end justify-center bg-black/60 sm:items-center"
       role="dialog"
       aria-modal="true"
-      aria-label="账号"
+      aria-label={t.account}
       onClick={onClose}
     >
       <div
@@ -934,11 +985,11 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{user ? "账号" : "登录同步"}</h2>
+          <h2 className="text-lg font-semibold">{user ? t.account : t.loginSync}</h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭账号"
+            aria-label={t.closeAccount}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
           >
             <X size={18} aria-hidden="true" />
@@ -957,7 +1008,7 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
 
             <div className="mt-5">
               <label htmlFor="tango-nickname" className="text-sm font-medium text-[var(--text-2)]">
-                昵称
+                {t.nickname}
               </label>
               <div className="mt-2 flex gap-2">
                 <input
@@ -973,14 +1024,14 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
                   onClick={() => { updateProfile({ nickname }); setSavedNote(true); }}
                   className="shrink-0 rounded-2xl bg-[var(--accent)] px-4 py-3 font-medium text-[var(--on-accent)]"
                 >
-                  保存
+                  {t.save}
                 </button>
               </div>
-              {savedNote && <p className="mt-2 text-xs text-[var(--dim)]" role="status">已保存，会同步到你的其他设备。</p>}
+              {savedNote && <p className="mt-2 text-xs text-[var(--dim)]" role="status">{t.savedNote}</p>}
             </div>
 
             <div className="mt-5">
-              <p className="text-sm font-medium text-[var(--text-2)]">头像</p>
+              <p className="text-sm font-medium text-[var(--text-2)]">{t.avatar}</p>
               <div className="mt-2.5 flex flex-wrap gap-2.5">
                 {AVATAR_PRESETS.map((preset) => {
                   const selected = auth.profile.avatar === preset.id;
@@ -988,7 +1039,7 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
                     <button
                       key={preset.id}
                       type="button"
-                      aria-label={`选择${preset.label}头像`}
+                      aria-label={t.chooseAvatar(t.avatarLabels[preset.id] ?? preset.id)}
                       aria-pressed={selected}
                       onClick={() => updateProfile({ avatar: preset.id })}
                       className={`rounded-full p-0.5 ${selected ? "ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--surface)]" : ""}`}
@@ -1000,7 +1051,7 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
                 {user.avatarUrl && (
                   <button
                     type="button"
-                    aria-label="使用账号头像"
+                    aria-label={t.useAccountAvatar}
                     aria-pressed={!auth.profile.avatar}
                     onClick={() => updateProfile({ avatar: "" })}
                     className={`rounded-full p-0.5 ${!auth.profile.avatar ? "ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--surface)]" : ""}`}
@@ -1014,9 +1065,9 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
             <p className="mt-4 text-sm leading-relaxed text-[var(--dim)]" role="status">
               {syncText}
               {user.provider === "google"
-                ? " · Google 账号"
+                ? t.providerAccount("Google")
                 : user.provider === "github"
-                  ? " · GitHub 账号"
+                  ? t.providerAccount("GitHub")
                   : ""}
             </p>
             <button
@@ -1028,16 +1079,16 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
               className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)]"
             >
               <LogOut size={17} aria-hidden="true" />
-              退出登录
+              {t.signOut}
             </button>
             <p className="mt-3 text-center text-xs leading-relaxed text-[var(--dim)]">
-              退出后本机进度保留，重新登录同一账号会继续同步。
+              {t.signOutNote}
             </p>
           </div>
         ) : (
           <div className="pb-4 pt-3">
             <p className="text-sm leading-relaxed text-[var(--dim)]">
-              登录后，学习进度、设置和每日记录会在手机和网页之间自动同步。首次登录会把本机现有进度导入账号。
+              {t.loginDesc}
             </p>
             <div className="mt-4 space-y-2.5">
               <button
@@ -1047,7 +1098,7 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
                 className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)] transition-opacity disabled:opacity-45"
               >
                 <GoogleLogo />
-                {busy === "google" ? "正在跳转…" : "Google 登录"}
+                {busy === "google" ? t.redirecting : t.providerLogin("Google")}
               </button>
               <button
                 type="button"
@@ -1056,17 +1107,17 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
                 className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)] transition-opacity disabled:opacity-45"
               >
                 <GitHubLogo />
-                {busy === "github" ? "正在跳转…" : "GitHub 登录"}
+                {busy === "github" ? t.redirecting : t.providerLogin("GitHub")}
               </button>
             </div>
             {!auth.configured && (
               <p className="mt-3 text-center text-xs leading-relaxed text-[var(--dim)]">
-                同步尚未配置（缺少 Supabase 环境变量），当前进度只保存在本机。
+                {t.syncNotConfigured}
               </p>
             )}
             {(error || auth.authError) && (
               <p role="alert" className="mt-3 text-center text-sm font-medium text-[#e5484d]">
-                {error ?? `登录未完成：${auth.authError}`}
+                {error ?? t.loginIncomplete(auth.authError ?? "")}
               </p>
             )}
           </div>
@@ -1076,22 +1127,22 @@ function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void 
   );
 }
 
-type Book = Overview["books"][number]["book"];
-
 /*
- * 换词书 picker: every JLPT book with its size and how far through it
- * the user is. Tapping another book switches to it (the server imports
- * it on first selection and unlocks today's new words there); each
- * book keeps its own progress, so switching back resumes where it left
- * off. The deck attribution lives here instead of on the dashboard.
+ * Book picker: JLPT books (learn Japanese) and HSK books (learn
+ * Chinese, reverse direction), each with size and progress. Tapping
+ * another book switches to it and unlocks today's new words there;
+ * each book keeps its own progress. Data attributions live here
+ * instead of on the dashboard.
  */
 function BookPicker({
   data,
   today,
+  t,
   onClose,
 }: {
   data: Overview;
   today: string;
+  t: Strings;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -1105,7 +1156,7 @@ function BookPicker({
       setSelectError(null);
       onClose();
     },
-    onError: () => setSelectError("换词书失败，请检查网络后重试"),
+    onError: () => setSelectError(t.selectBookFail),
     onSettled: () => {
       setSelecting(null);
       queryClient.invalidateQueries({ queryKey: ["overview", today] });
@@ -1122,86 +1173,105 @@ function BookPicker({
     select.mutate(book);
   };
 
+  const sections: { direction: Direction; title: string }[] = [
+    { direction: "ja", title: t.jlptSection },
+    { direction: "zh", title: t.hskSection },
+  ];
+
   return (
     <div
       className="fixed inset-0 z-20 flex items-end justify-center bg-black/60 sm:items-center"
       role="dialog"
       aria-modal="true"
-      aria-label="选择词书"
+      aria-label={t.selectBook}
       onClick={onClose}
     >
       <div
-        className="sheet-up w-full max-w-xl rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
+        className="sheet-up max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">选择词书</h2>
+          <h2 className="text-lg font-semibold">{t.selectBook}</h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭选择词书"
+            aria-label={t.closeSelectBook}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
           >
             <X size={18} aria-hidden="true" />
           </button>
         </div>
 
-        <ul className="mt-4 space-y-2">
-          {data.books.map((entry) => {
-            const isCurrent = entry.book === currentBook;
-            const pct = entry.total ? Math.min(100, (entry.learned / entry.total) * 100) : 0;
-            return (
-              <li key={entry.book}>
-                <button
-                  type="button"
-                  disabled={select.isPending}
-                  aria-pressed={isCurrent}
-                  aria-label={
-                    isCurrent
-                      ? `当前词书 JLPT ${entry.book} 单词书，已学过 ${entry.learned} / ${entry.total} 词`
-                      : `换到 JLPT ${entry.book} 单词书，已学过 ${entry.learned} / ${entry.total} 词`
-                  }
-                  onClick={() => choose(entry.book)}
-                  className={`flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-3 text-left transition-colors disabled:opacity-60 ${
-                    isCurrent ? "bg-[var(--chip)]" : "bg-[var(--surface-2)]"
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`relative flex h-14 w-11 shrink-0 flex-col items-center justify-center overflow-hidden rounded-l-sm rounded-r-lg ${
-                      isCurrent
-                        ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                        : "bg-[var(--surface)] text-[var(--dim)]"
-                    }`}
-                  >
-                    <span className="absolute inset-y-0 left-1 w-px bg-current opacity-30" />
-                    <span className="text-[8px] font-semibold tracking-[0.25em]">JLPT</span>
-                    <span className="text-lg font-bold leading-tight">{entry.book}</span>
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-baseline justify-between gap-2">
-                      <span className="font-semibold">JLPT {entry.book} 单词书</span>
-                      <span className="shrink-0 text-sm tabular-nums text-[var(--dim)]">
-                        {selecting === entry.book
-                          ? "正在打开…"
-                          : `${entry.learned} / ${entry.total} 词`}
-                      </span>
-                    </span>
-                    <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-[var(--surface)]">
-                      <span
-                        className="block h-full rounded-full bg-[var(--accent)]"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </span>
-                  </span>
-                  {isCurrent && (
-                    <Check size={20} strokeWidth={3} aria-hidden="true" className="shrink-0 text-[var(--accent)]" />
-                  )}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        {sections.map((section) => (
+          <div key={section.direction}>
+            <h3 className="mt-5 text-sm font-semibold text-[var(--dim)]">{section.title}</h3>
+            <ul className="mt-2.5 space-y-2">
+              {data.books
+                .filter((entry) => entry.direction === section.direction)
+                .map((entry) => {
+                  const isCurrent = entry.book === currentBook;
+                  const pct = entry.total
+                    ? Math.min(100, (entry.learned / entry.total) * 100)
+                    : 0;
+                  const title = bookTitle(t, entry.book);
+                  return (
+                    <li key={entry.book}>
+                      <button
+                        type="button"
+                        disabled={select.isPending}
+                        aria-pressed={isCurrent}
+                        aria-label={
+                          isCurrent
+                            ? t.currentBookAria(title, entry.learned, entry.total)
+                            : t.switchBookAria(title, entry.learned, entry.total)
+                        }
+                        onClick={() => choose(entry.book)}
+                        className={`flex w-full items-center gap-3.5 rounded-2xl px-3.5 py-3 text-left transition-colors disabled:opacity-60 ${
+                          isCurrent ? "bg-[var(--chip)]" : "bg-[var(--surface-2)]"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`relative flex h-14 w-11 shrink-0 flex-col items-center justify-center overflow-hidden rounded-l-sm rounded-r-lg ${
+                            isCurrent
+                              ? "bg-[var(--accent)] text-[var(--on-accent)]"
+                              : "bg-[var(--surface)] text-[var(--dim)]"
+                          }`}
+                        >
+                          <span className="absolute inset-y-0 left-1 w-px bg-current opacity-30" />
+                          <span className="text-[8px] font-semibold tracking-[0.25em]">
+                            {bookExam(entry.book)}
+                          </span>
+                          <span className="text-lg font-bold leading-tight">
+                            {bookLevel(entry.book)}
+                          </span>
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-baseline justify-between gap-2">
+                            <span className="font-semibold">{title}</span>
+                            <span className="shrink-0 text-sm tabular-nums text-[var(--dim)]">
+                              {selecting === entry.book
+                                ? t.opening
+                                : `${entry.learned} / ${t.wordsUnit(entry.total)}`}
+                            </span>
+                          </span>
+                          <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-[var(--surface)]">
+                            <span
+                              className="block h-full rounded-full bg-[var(--accent)]"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </span>
+                        </span>
+                        {isCurrent && (
+                          <Check size={20} strokeWidth={3} aria-hidden="true" className="shrink-0 text-[var(--accent)]" />
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+            </ul>
+          </div>
+        ))}
 
         {selectError && (
           <p role="alert" className="mt-3 text-sm font-medium text-[#e5484d]">
@@ -1209,16 +1279,35 @@ function BookPicker({
           </p>
         )}
         <p className="pb-4 pt-4 text-center text-xs leading-relaxed text-[var(--dim)]">
-          词库来源{" "}
+          {t.sourcePrefix}{" "}
           <a
             href="https://github.com/5mdld/anki-jlpt-decks"
             target="_blank"
             rel="noreferrer"
             className="underline underline-offset-2"
           >
-            egg rolls JLPT 一万词
+            egg rolls JLPT
           </a>{" "}
-          (CC BY-NC 4.0)，内容经改编
+          (CC BY-NC 4.0) · HSK:{" "}
+          <a
+            href="https://github.com/itsyujay/hsk3-vocabulary"
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2"
+          >
+            hsk3-vocabulary
+          </a>{" "}
+          (CC BY 4.0) /{" "}
+          <a
+            href="https://hanbi.apps.air.build/data/"
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2"
+          >
+            Hanbi
+          </a>{" "}
+          (CC BY-SA 4.0)
+          {t.sourceAdapted}
         </p>
       </div>
     </div>
@@ -1228,13 +1317,19 @@ function BookPicker({
 function SettingsPanel({
   data,
   today,
+  t,
+  lang,
   onClose,
   onThemeChange,
+  onLanguageChange,
 }: {
   data: Overview;
   today: string;
+  t: Strings;
+  lang: UiLanguage;
   onClose: () => void;
   onThemeChange: (t: Appearance | null) => void;
+  onLanguageChange: (l: UiLanguage | null) => void;
 }) {
   const queryClient = useQueryClient();
   const [dailyGoal, setDailyGoal] = useState<DailyGoal>(
@@ -1248,6 +1343,7 @@ function SettingsPanel({
       : 5,
   );
   const [appearance, setAppearance] = useState<Appearance>(data.settings.appearance);
+  const [language, setLanguage] = useState<UiLanguage>(lang);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const save = useMutation({
@@ -1255,20 +1351,24 @@ function SettingsPanel({
       dailyGoal: DailyGoal;
       countdownSeconds: CountdownSeconds;
       appearance: Appearance;
+      language: UiLanguage;
     }) =>
       api.updateSettings({
         today,
         dailyGoal: next.dailyGoal,
         countdownSeconds: next.countdownSeconds,
         appearance: next.appearance,
+        language: next.language,
       }),
     onSuccess: () => setSaveError(null),
     onError: () => {
-      setSaveError("设置保存失败，请检查网络后重试");
+      setSaveError(t.settingsSaveFail);
       setDailyGoal(data.settings.dailyGoal as DailyGoal);
       setCountdownSeconds(data.settings.countdownSeconds as CountdownSeconds);
       setAppearance(data.settings.appearance);
+      setLanguage(data.settings.language);
       onThemeChange(null);
+      onLanguageChange(null);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["overview", today] }),
   });
@@ -1276,18 +1376,24 @@ function SettingsPanel({
   const chooseGoal = (goal: DailyGoal) => {
     if (goal === dailyGoal || save.isPending) return;
     setDailyGoal(goal);
-    save.mutate({ dailyGoal: goal, countdownSeconds, appearance });
+    save.mutate({ dailyGoal: goal, countdownSeconds, appearance, language });
   };
   const chooseCountdown = (seconds: CountdownSeconds) => {
     if (seconds === countdownSeconds || save.isPending) return;
     setCountdownSeconds(seconds);
-    save.mutate({ dailyGoal, countdownSeconds: seconds, appearance });
+    save.mutate({ dailyGoal, countdownSeconds: seconds, appearance, language });
   };
   const chooseAppearance = (next: Appearance) => {
     if (next === appearance || save.isPending) return;
     setAppearance(next);
     onThemeChange(next);
-    save.mutate({ dailyGoal, countdownSeconds, appearance: next });
+    save.mutate({ dailyGoal, countdownSeconds, appearance: next, language });
+  };
+  const chooseLanguage = (next: UiLanguage) => {
+    if (next === language || save.isPending) return;
+    setLanguage(next);
+    onLanguageChange(next);
+    save.mutate({ dailyGoal, countdownSeconds, appearance, language: next });
   };
 
   const optionClass = (selected: boolean) =>
@@ -1300,7 +1406,7 @@ function SettingsPanel({
       className="fixed inset-0 z-20 flex items-end justify-center bg-black/60 sm:items-center"
       role="dialog"
       aria-modal="true"
-      aria-label="设置"
+      aria-label={t.settings}
       onClick={onClose}
     >
       <div
@@ -1308,27 +1414,52 @@ function SettingsPanel({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold">设置</h2>
+          <h2 className="text-lg font-semibold">{t.settings}</h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭设置"
+            aria-label={t.closeSettings}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
           >
             <X size={18} aria-hidden="true" />
           </button>
         </div>
 
-        <section aria-label="外观设置" className="mt-5">
-          <h3 className="font-medium">外观</h3>
+        <section aria-label={t.language} className="mt-5">
+          <h3 className="font-medium">{t.language}</h3>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{t.languageDesc}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {(
+              [
+                { value: "zh", label: "中文" },
+                { value: "ja", label: "日本語" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                disabled={save.isPending}
+                aria-pressed={option.value === language}
+                aria-label={option.label}
+                onClick={() => chooseLanguage(option.value)}
+                className={optionClass(option.value === language)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section aria-label={t.appearance} className="mt-6">
+          <h3 className="font-medium">{t.appearance}</h3>
           <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-            页面和卡片统一使用浅色或深色背景。
+            {t.appearanceDesc}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             {(
               [
-                { value: "light", label: "浅色", aria: "浅色模式" },
-                { value: "dark", label: "深色", aria: "深色模式" },
+                { value: "light", label: t.light, aria: t.lightMode },
+                { value: "dark", label: t.dark, aria: t.darkMode },
               ] as const
             ).map((option) => (
               <button
@@ -1346,10 +1477,10 @@ function SettingsPanel({
           </div>
         </section>
 
-        <section aria-label="每日目标设置" className="mt-6">
-          <h3 className="font-medium">每日目标</h3>
+        <section aria-label={t.dailyGoal} className="mt-6">
+          <h3 className="font-medium">{t.dailyGoal}</h3>
           <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-            每天学的新词数。点「已掌握」跳过的已认识词不计数，会自动补充；调高后今天立刻多解锁，调低不会影响今天已学的词。
+            {t.dailyGoalDesc}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             {DAILY_GOAL_OPTIONS.map((goal) => (
@@ -1358,20 +1489,20 @@ function SettingsPanel({
                 type="button"
                 disabled={save.isPending}
                 aria-pressed={goal === dailyGoal}
-                aria-label={`每日目标 ${goal} 个新词`}
+                aria-label={t.goalAria(goal)}
                 onClick={() => chooseGoal(goal)}
                 className={optionClass(goal === dailyGoal)}
               >
-                {goal} 个
+                {t.goalUnit(goal)}
               </button>
             ))}
           </div>
         </section>
 
-        <section aria-label="倒计时设置" className="mt-6 pb-4">
-          <h3 className="font-medium">倒计时</h3>
+        <section aria-label={t.countdown} className="mt-6 pb-4">
+          <h3 className="font-medium">{t.countdown}</h3>
           <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
-            卡片正面停留多久后自动显示释义。关闭后点按卡片才翻开。
+            {t.countdownDesc}
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
             {COUNTDOWN_OPTIONS.map((seconds) => (
@@ -1380,11 +1511,11 @@ function SettingsPanel({
                 type="button"
                 disabled={save.isPending}
                 aria-pressed={seconds === countdownSeconds}
-                aria-label={seconds === 0 ? "关闭倒计时" : `倒计时 ${seconds} 秒`}
+                aria-label={seconds === 0 ? t.countdownOffAria : t.countdownAria(seconds)}
                 onClick={() => chooseCountdown(seconds)}
                 className={optionClass(seconds === countdownSeconds)}
               >
-                {seconds === 0 ? "关闭" : `${seconds} 秒`}
+                {seconds === 0 ? t.countdownOff : t.seconds(seconds)}
               </button>
             ))}
           </div>
@@ -1416,23 +1547,13 @@ function deckFor(data: Overview, partition: PartitionKey): Word[] {
 /* ------------------------------- Word lists ------------------------------- */
 
 // Where a studied word sits on the memory curve, as shown in 已学词.
-const STUDY_STATUS: Record<
-  "learning" | "review" | "mastered",
-  { label: string; chipClass: string }
-> = {
-  learning: {
-    label: "复习中",
-    chipClass: "bg-[var(--tile-amber)] text-[var(--tile-amber-text)]",
-  },
-  review: {
-    label: "记忆中",
-    chipClass: "bg-[var(--tile-lav)] text-[var(--tile-lav-text)]",
-  },
-  mastered: {
-    label: "已掌握",
-    chipClass: "bg-[var(--tile-mint)] text-[var(--tile-mint-text)]",
-  },
+const STUDY_STATUS: Record<"learning" | "review" | "mastered", { chipClass: string }> = {
+  learning: { chipClass: "bg-[var(--tile-amber)] text-[var(--tile-amber-text)]" },
+  review: { chipClass: "bg-[var(--tile-lav)] text-[var(--tile-lav-text)]" },
+  mastered: { chipClass: "bg-[var(--tile-mint)] text-[var(--tile-mint-text)]" },
 };
+const statusLabel = (t: Strings, status: StudyStatus) =>
+  status === "learning" ? t.statusLearning : status === "review" ? t.statusReview : t.statusMastered;
 
 type StudyStatus = keyof typeof STUDY_STATUS;
 
@@ -1449,16 +1570,19 @@ type StudyStatus = keyof typeof STUDY_STATUS;
 function WordListView({
   list,
   data,
+  t,
   onBack,
 }: {
   list: "studied" | "mistakes";
   data: Overview;
+  t: Strings;
   onBack: () => void;
 }) {
+  const direction = bookDirection(data.settings.currentBook);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StudyStatus | "all">("all");
   const isStudied = list === "studied";
-  const title = isStudied ? "已学词" : "错词本";
+  const title = isStudied ? t.studied : t.mistakes;
   const allWords = useMemo<Word[]>(() => {
     if (isStudied) {
       return [
@@ -1498,18 +1622,18 @@ function WordListView({
     if (isStudied && statusFilter !== "all" && w.state !== statusFilter) return false;
     if (!needle) return true;
     return (
-      w.kanji.toLowerCase().includes(needle) ||
-      w.kana.toLowerCase().includes(needle) ||
-      w.romaji.toLowerCase().includes(needle) ||
-      w.meaningZh.toLowerCase().includes(needle)
+      w.headword.toLowerCase().includes(needle) ||
+      w.reading.toLowerCase().includes(needle) ||
+      w.romanization.toLowerCase().includes(needle) ||
+      w.meaning.toLowerCase().includes(needle)
     );
   });
 
   const filterOptions: { value: StudyStatus | "all"; label: string; count: number }[] = [
-    { value: "all", label: "全部", count: allWords.length },
-    { value: "learning", label: STUDY_STATUS.learning.label, count: statusCounts.learning },
-    { value: "review", label: STUDY_STATUS.review.label, count: statusCounts.review },
-    { value: "mastered", label: STUDY_STATUS.mastered.label, count: statusCounts.mastered },
+    { value: "all", label: t.all, count: allWords.length },
+    { value: "learning", label: statusLabel(t, "learning"), count: statusCounts.learning },
+    { value: "review", label: statusLabel(t, "review"), count: statusCounts.review },
+    { value: "mastered", label: statusLabel(t, "mastered"), count: statusCounts.mastered },
   ];
 
   return (
@@ -1519,13 +1643,13 @@ function WordListView({
           <button
             type="button"
             onClick={onBack}
-            aria-label="返回首页"
+            aria-label={t.backHomeAria}
             className="flex items-center gap-1 rounded-full bg-[var(--surface)] py-2 pl-2 pr-4 text-[15px]"
           >
-            <ChevronLeft size={18} /> 返回
+            <ChevronLeft size={18} /> {t.back}
           </button>
           <h2 className="ml-2 text-xl font-semibold">
-            {title} · {allWords.length} 词
+            {title} · {t.wordsUnit(allWords.length)}
           </h2>
         </div>
 
@@ -1533,15 +1657,15 @@ function WordListView({
           <p className="mt-16 text-center leading-relaxed text-[var(--dim)]">
             {isStudied ? (
               <>
-                还没有已学词。
+                {t.emptyStudied1}
                 <br />
-                点「开始背词」学完一组，这里就会列出每个已学词。
+                {t.emptyStudied2}
               </>
             ) : (
               <>
-                还没有错词。
+                {t.emptyMistakes1}
                 <br />
-                背词时点过「不认识」或「模糊」的词会出现在这里，出错越多的排越靠前。
+                {t.emptyMistakes2}
               </>
             )}
           </p>
@@ -1551,17 +1675,15 @@ function WordListView({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              aria-label={`搜索${title}`}
-              placeholder="搜索汉字、假名、罗马音或释义"
+              aria-label={t.searchAria(title)}
+              placeholder={t.searchPlaceholder(direction)}
               className="mt-5 w-full rounded-full bg-[var(--surface)] px-5 py-3 text-[15px] text-[var(--text)] shadow-[var(--panel-shadow)] outline-none placeholder:text-[var(--faint)]"
             />
             {!isStudied && (
-              <p className="mt-3.5 text-sm text-[var(--dim)]">
-                按出错次数从多到少排序（不认识 + 模糊）
-              </p>
+              <p className="mt-3.5 text-sm text-[var(--dim)]">{t.mistakesSort}</p>
             )}
             {isStudied && (
-              <div className="mt-3.5 flex flex-wrap gap-2" role="group" aria-label="按状态筛选">
+              <div className="mt-3.5 flex flex-wrap gap-2" role="group" aria-label={t.filterAria}>
                 {filterOptions.map((option) => {
                   const selected = statusFilter === option.value;
                   return (
@@ -1569,7 +1691,7 @@ function WordListView({
                       key={option.value}
                       type="button"
                       aria-pressed={selected}
-                      aria-label={`只看${option.label}，${option.count} 词`}
+                      aria-label={t.filterOnly(option.label, option.count)}
                       onClick={() => setStatusFilter(option.value)}
                       className={`rounded-full px-3.5 py-2 text-sm font-medium tabular-nums transition-colors ${
                         selected
@@ -1584,9 +1706,7 @@ function WordListView({
               </div>
             )}
             {visible.length === 0 ? (
-              <p className="mt-14 text-center leading-relaxed text-[var(--dim)]">
-                没有找到符合的单词，换个关键词试试。
-              </p>
+              <p className="mt-14 text-center leading-relaxed text-[var(--dim)]">{t.noMatch}</p>
             ) : (
               <ul className="mt-4 divide-y divide-[var(--border)]">
                 {visible.map((w) => {
@@ -1597,25 +1717,24 @@ function WordListView({
                   return (
                     <li key={w.id} className="flex items-center gap-3 py-3.5">
                       <span className="jp-serif w-24 shrink-0 text-[22px] leading-snug">
-                        {w.kanji}
+                        {w.headword}
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm text-[var(--dim)]">
-                          {w.kana} · {w.romaji}
+                          {w.reading} · {w.romanization}
                         </span>
-                        <span className="line-clamp-2 text-[15px] leading-snug">{w.meaningZh}</span>
+                        <span className="line-clamp-2 text-[15px] leading-snug">{w.meaning}</span>
                         <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           {!isStudied && (
                             <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--tile-red)] px-2 py-0.5 text-[11px] font-medium leading-4 tabular-nums text-[var(--grade-unknown-text)]">
-                              出错 {w.unknownCount + w.fuzzyCount} 次 · 不认识 {w.unknownCount} · 模糊{" "}
-                              {w.fuzzyCount}
+                              {t.mistakesBadge(w.unknownCount + w.fuzzyCount, w.unknownCount, w.fuzzyCount)}
                             </span>
                           )}
                           {status && (
                             <span
                               className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 ${status.chipClass}`}
                             >
-                              {status.label}
+                              {statusLabel(t, w.state as StudyStatus)}
                             </span>
                           )}
                           <FreqChip book={w.book} freq={w.freq} />
@@ -1623,7 +1742,7 @@ function WordListView({
                       </span>
                       <button
                         type="button"
-                        aria-label={`朗读 ${w.kana}`}
+                        aria-label={t.speakAria(w.reading)}
                         onClick={() => playWordAudio(w)}
                         className="shrink-0 rounded-full bg-[var(--surface)] p-2.5 text-[var(--dim)]"
                       >
@@ -1665,6 +1784,19 @@ function normalizeJapanese(text: string): string {
     .trim()
     .replace(/[\s　・〜～~]/g, "")
     .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60));
+}
+
+// Compare typed Chinese leniently: hanzi exact, or pinyin without
+// tone marks/numbers, spaces or apostrophes (ü may be typed u/v).
+function normalizePinyin(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ü/g, "u")
+    .replace(/[\s'’·-]/g, "")
+    .replace(/[1-5]/g, "");
 }
 
 function shuffleWords(words: Word[]): Word[] {
@@ -1712,12 +1844,15 @@ function shuffleWords(words: Word[]): Word[] {
 function SpellingView({
   data,
   today,
+  t,
   onExit,
 }: {
   data: Overview;
   today: string;
+  t: Strings;
   onExit: () => void;
 }) {
+  const direction = bookDirection(data.settings.currentBook);
   const queryClient = useQueryClient();
   // Snapshot the pool on entry so overview refetches mid-round (study
   // time flushes) never reshuffle the questions.
@@ -1820,15 +1955,29 @@ function SpellingView({
   }, [currentId, revealedOutcome]);
 
   const judge = (word: Word, typed: string): boolean => {
+    if (direction === "zh") {
+      // Type the Chinese: hanzi, or pinyin (tone marks optional).
+      const hanzi = typed.trim().replace(/\s/g, "");
+      const pinyin = normalizePinyin(typed);
+      if (!hanzi && !pinyin) return false;
+      return pool
+        .filter((w) => w.meaning === word.meaning)
+        .some(
+          (w) =>
+            hanzi === w.headword ||
+            (pinyin.length > 0 && pinyin === normalizePinyin(w.romanization)),
+        );
+    }
     const answer = normalizeJapanese(typed);
     if (!answer) return false;
     // Another studied word with the identical Chinese meaning is an
     // equally correct translation, so accept it too.
     return pool
-      .filter((w) => w.meaningZh === word.meaningZh)
+      .filter((w) => w.meaning === word.meaning)
       .some(
         (w) =>
-          answer === normalizeJapanese(w.kanji) || answer === normalizeJapanese(w.kana),
+          answer === normalizeJapanese(w.headword) ||
+          answer === normalizeJapanese(w.reading),
       );
   };
 
@@ -1888,7 +2037,7 @@ function SpellingView({
     }
     if (!input.trim()) {
       setInputWrong(true);
-      setMessage("先输入日语");
+      setMessage(t.enterFirst(direction));
       triggerShake();
       inputRef.current?.focus();
       return;
@@ -1902,7 +2051,7 @@ function SpellingView({
       // red text the user asked for.
       recordFirst(current, false);
       setInputWrong(true);
-      setMessage("不对，再试一次");
+      setMessage(t.wrongRetry);
       vibrateForGrade("unknown");
       triggerShake();
       inputRef.current?.focus();
@@ -1960,8 +2109,8 @@ function SpellingView({
   };
 
   const chipLabel = current
-    ? `拼写练习${current.freq ? ` · ${current.book} ${current.freq}` : ""}`
-    : "拼写练习";
+    ? `${t.spelling}${current.freq ? ` · ${current.book} ${current.freq}` : direction === "zh" ? ` · ${bookExam(current.book)} ${bookLevel(current.book)}` : ""}`
+    : t.spelling;
 
   return (
     <div className="relative bg-[var(--bg)] text-[var(--text)]">
@@ -1971,14 +2120,14 @@ function SpellingView({
             <button
               type="button"
               onClick={onExit}
-              aria-label="结束拼写练习"
+              aria-label={t.endSpelling}
               className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
             >
               <X size={26} strokeWidth={2.2} />
             </button>
             <p
               className="text-[19px] font-bold tabular-nums tracking-wide text-[var(--text)]"
-              aria-label={`拼写练习，已完成 ${doneCount} / ${sessionTotal}，答对 ${correctCount}`}
+              aria-label={t.spellingProgressAria(doneCount, sessionTotal, correctCount)}
             >
               {doneCount} / {sessionTotal}
             </p>
@@ -1997,35 +2146,35 @@ function SpellingView({
         <OneScreen.Fill scroll={finished}>
           {finished ? (
             <div className="flex min-h-full flex-col items-center justify-center px-8 py-8 text-center">
-              <p className="text-2xl font-bold text-[var(--text)]">这一轮拼写完成了</p>
+              <p className="text-2xl font-bold text-[var(--text)]">{t.roundDone}</p>
               <p className="mt-4 text-lg tabular-nums text-[var(--dim)]">
-                答对{" "}
+                {t.correctCount}{" "}
                 <span className="font-bold text-[var(--tile-mint-text)]">{correctCount}</span>
                 {" / "}
-                {firstResults.size} 词
+                {t.wordsUnit(firstResults.size)}
                 {firstResults.size > 0 &&
                   `（${Math.round((correctCount / firstResults.size) * 100)}%）`}
               </p>
               {wrongWords.length > 0 && (
                 <div className="mt-7 w-full max-w-md text-left">
-                  <p className="text-sm font-medium text-[var(--dim)]">这轮没拼对的词</p>
+                  <p className="text-sm font-medium text-[var(--dim)]">{t.wrongList}</p>
                   <ul className="mt-2 divide-y divide-[var(--border)]">
                     {wrongWords.map((w) => (
                       <li key={w.id} className="flex items-center gap-3 py-2.5">
                         <span className="jp-serif w-24 shrink-0 text-xl leading-snug">
-                          {w.kanji}
+                          {w.headword}
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm text-[var(--dim)]">
-                            {w.kana} · {w.romaji}
+                            {w.reading} · {w.romanization}
                           </span>
                           <span className="line-clamp-2 text-[15px] leading-snug">
-                            {w.meaningZh}
+                            {w.meaning}
                           </span>
                         </span>
                         <button
                           type="button"
-                          aria-label={`朗读 ${w.kana}`}
+                          aria-label={t.speakAria(w.reading)}
                           onClick={() => playWordAudio(w)}
                           className="shrink-0 rounded-full bg-[var(--surface)] p-2.5 text-[var(--dim)]"
                         >
@@ -2041,14 +2190,14 @@ function SpellingView({
                 onClick={restart}
                 className="mt-8 h-14 w-full max-w-md rounded-full bg-[#3d5afe] text-lg font-semibold text-white"
               >
-                再练一轮
+                {t.againRound}
               </button>
               <button
                 type="button"
                 onClick={onExit}
                 className="mt-3 h-14 w-full max-w-md rounded-full bg-[var(--surface)] text-lg font-semibold text-[var(--text)] shadow-[var(--panel-shadow)]"
               >
-                返回首页
+                {t.backHome}
               </button>
             </div>
           ) : (
@@ -2067,8 +2216,8 @@ function SpellingView({
                 style={{ touchAction: "auto", cursor: "default" }}
                 aria-label={
                   revealedOutcome
-                    ? `${current.kanji}，${current.meaningZh}`
-                    : `拼写题目，${current.meaningZh}`
+                    ? `${current.headword}，${current.meaning}`
+                    : t.questionAria(current.meaning)
                 }
               >
                 <div className={`card-flip ${flipInstant ? "card-flip-instant" : ""}`}>
@@ -2085,9 +2234,9 @@ function SpellingView({
                         </span>
                       </div>
                       <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
-                        <p className="text-sm text-[var(--dim)]">根据中文，写出日语</p>
+                        <p className="text-sm text-[var(--dim)]">{t.spellingPrompt(direction)}</p>
                         <p className="mt-2 max-w-md text-[26px] font-semibold leading-snug text-[var(--text)]">
-                          {current.meaningZh}
+                          {current.meaning}
                         </p>
                         <p className="mt-3 h-5 text-[13px] leading-5 tracking-wide text-[var(--dim)]">
                           {current.pos}
@@ -2099,7 +2248,9 @@ function SpellingView({
                           className="jp-serif mt-4 h-7 text-lg leading-7 text-[var(--tile-amber-text)]"
                         >
                           {hintShown && !revealedOutcome
-                            ? `提示：「${current.kana.charAt(0)}」开头 · 共 ${current.kana.length} 个假名`
+                            ? direction === "zh"
+                              ? t.spellingHint(direction, current.headword.charAt(0), current.headword.length)
+                              : t.spellingHint(direction, current.reading.charAt(0), current.reading.length)
                             : ""}
                         </p>
                         <div
@@ -2107,19 +2258,19 @@ function SpellingView({
                           onAnimationEnd={() => setShaking(false)}
                         >
                           <label htmlFor="spelling-input" className="sr-only">
-                            输入日语翻译
+                            {t.inputLabel(direction)}
                           </label>
                           <input
                             id="spelling-input"
                             ref={inputRef}
                             type="text"
-                            lang="ja"
+                            lang={direction === "zh" ? "zh-CN" : "ja"}
                             value={input}
                             disabled={revealedOutcome != null}
                             tabIndex={revealedOutcome ? -1 : 0}
                             onFocus={primeSound}
                             onChange={(e) => handleInputChange(e.target.value)}
-                            placeholder="输入汉字或假名"
+                            placeholder={t.inputPlaceholder(direction)}
                             autoComplete="off"
                             autoCapitalize="none"
                             autoCorrect="off"
@@ -2142,7 +2293,7 @@ function SpellingView({
                             type="button"
                             disabled={hintShown}
                             tabIndex={revealedOutcome ? -1 : 0}
-                            aria-label="显示提示，第一个假名"
+                            aria-label={t.hintAria(direction)}
                             onClick={() => {
                               setHintShown(true);
                               inputRef.current?.focus();
@@ -2150,17 +2301,17 @@ function SpellingView({
                             className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)] disabled:opacity-40"
                           >
                             <Lightbulb size={16} aria-hidden="true" />
-                            提示
+                            {t.hint}
                           </button>
                           <button
                             type="button"
                             tabIndex={revealedOutcome ? -1 : 0}
-                            aria-label="跳过，看正确答案，这个词本轮末尾还会再出现"
+                            aria-label={t.skipAria}
                             onClick={skip}
                             className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
                           >
                             <SkipForward size={16} aria-hidden="true" />
-                            跳过
+                            {t.skip}
                           </button>
                         </div>
                         {/* Fixed-height message slot, same reason. */}
@@ -2190,7 +2341,7 @@ function SpellingView({
                       </span>
                       <button
                         type="button"
-                        aria-label={`朗读 ${current.kana}`}
+                        aria-label={t.speakAria(current.reading)}
                         tabIndex={revealedOutcome ? 0 : -1}
                         onClick={() => playWordAudio(current)}
                         className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
@@ -2210,57 +2361,59 @@ function SpellingView({
                         >
                           {revealedOutcome === "correct" ? (
                             <>
-                              <Check size={18} strokeWidth={3} aria-hidden="true" /> 答对了
+                              <Check size={18} strokeWidth={3} aria-hidden="true" /> {t.correct}
                             </>
                           ) : (
-                            "正确答案"
+                            t.correctAnswer
                           )}
                         </p>
                         <p
                           className="jp-serif mt-4 whitespace-nowrap leading-tight text-[var(--text)]"
                           style={{
                             fontSize:
-                              current.kanji.length > 5
+                              current.headword.length > 5
                                 ? 30
-                                : current.kanji.length > 4
+                                : current.headword.length > 4
                                   ? 34
-                                  : current.kanji.length > 3
+                                  : current.headword.length > 3
                                     ? 40
                                     : 46,
                           }}
                         >
-                          {current.kanji}
+                          {current.headword}
                         </p>
                         <p className="mt-2.5 text-[17px] font-medium leading-snug tracking-wide text-[var(--text-2)]">
-                          {current.kana}
-                          <span className="ml-2.5 text-[15px] font-normal text-[var(--dim)]">
-                            {current.romaji}
-                          </span>
+                          {current.reading}
+                          {direction === "ja" && (
+                            <span className="ml-2.5 text-[15px] font-normal text-[var(--dim)]">
+                              {current.romanization}
+                            </span>
+                          )}
                         </p>
                         {(current.accent || current.pos) && (
                           <p className="mt-1.5 text-[13px] leading-snug tracking-wide text-[var(--dim)]">
-                            {current.accent && <span>音调 {current.accent}</span>}
+                            {current.accent && <span>{t.accent} {current.accent}</span>}
                             {current.accent && current.pos && <span> · </span>}
                             {current.pos && <span>{current.pos}</span>}
                           </p>
                         )}
                         <p className="mt-3.5 text-lg font-medium leading-relaxed text-[var(--text)]">
-                          {current.meaningZh}
+                          {current.meaning}
                         </p>
                         {revealedOutcome === "skipped" && input.trim() && (
                           <p className="mt-2 text-sm text-[var(--dim)]">
-                            你写的：<span className="jp-serif">{input.trim()}</span>
+                            {t.youWrote}<span className="jp-serif">{input.trim()}</span>
                           </p>
                         )}
                         <div className="mt-5 w-full border-t border-[var(--border)] pt-4">
                           <div className="flex items-center justify-center gap-1">
                             <span className="text-xs font-medium tracking-[0.2em] text-[var(--faint)]">
-                              例句
+                              {t.example}
                             </span>
                             <button
                               type="button"
                               tabIndex={revealedOutcome ? 0 : -1}
-                              aria-label="朗读例句"
+                              aria-label={t.speakExample}
                               onClick={() => playExampleAudio(current)}
                               className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-2)]"
                             >
@@ -2268,10 +2421,10 @@ function SpellingView({
                             </button>
                           </div>
                           <p className="jp-serif mt-2 text-center text-[15px] leading-[1.75] text-[var(--text-2)]">
-                            {current.exampleJa}
+                            {current.example}
                           </p>
                           <p className="mt-1.5 text-center text-sm leading-relaxed text-[var(--dim)]">
-                            {current.exampleZh}
+                            {current.exampleMeaning}
                           </p>
                         </div>
                       </div>
@@ -2281,7 +2434,7 @@ function SpellingView({
                         role="status"
                         className="h-6 pt-2 text-center text-sm font-medium leading-6 text-[var(--dim)]"
                       >
-                        {willReappear ? "这个词本轮末尾还会再出现一次" : ""}
+                        {willReappear ? t.reappearNote : ""}
                       </p>
                       <p className="pt-1 text-center text-[11px] text-[var(--faint)]">
                         No.{current.id}
@@ -2298,10 +2451,10 @@ function SpellingView({
                 {revealedOutcome ? (
                   <button
                     type="submit"
-                    aria-label="下一题"
+                    aria-label={t.next}
                     className="h-14 w-full rounded-full bg-[#3d5afe] text-lg font-semibold text-white"
                   >
-                    下一题
+                    {t.next}
                   </button>
                 ) : (
                   // No submit button: a correct answer flips the card
@@ -2311,7 +2464,7 @@ function SpellingView({
                     role="status"
                     className="flex h-14 w-full items-center justify-center rounded-full bg-[var(--surface-2)] text-[15px] font-medium text-[var(--dim)]"
                   >
-                    输入正确，自动翻牌
+                    {t.autoFlip}
                   </p>
                 )}
               </div>
@@ -2326,7 +2479,7 @@ function SpellingView({
 
 /* ---------------------------------- Deck ---------------------------------- */
 
-function CountdownRing({ remainingMs, totalMs }: { remainingMs: number; totalMs: number }) {
+function CountdownRing({ remainingMs, totalMs, t }: { remainingMs: number; totalMs: number; t: Strings }) {
   const fraction = totalMs > 0 ? Math.max(0, Math.min(1, remainingMs / totalMs)) : 0;
   const r = 13;
   const circumference = 2 * Math.PI * r;
@@ -2335,7 +2488,7 @@ function CountdownRing({ remainingMs, totalMs }: { remainingMs: number; totalMs:
     <span
       className="relative flex h-9 w-9 items-center justify-center"
       role="timer"
-      aria-label={`还有 ${seconds} 秒显示释义`}
+      aria-label={t.countdownRingAria(seconds)}
     >
       <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true" className="-rotate-90">
         <circle cx="18" cy="18" r={r} fill="none" style={{ stroke: "var(--chip)" }} strokeWidth="3" />
@@ -2358,7 +2511,7 @@ function CountdownRing({ remainingMs, totalMs }: { remainingMs: number; totalMs:
   );
 }
 
-const GRADE_SEGMENTS: {
+function gradeSegments(t: Strings): {
   grade: Grade;
   label: string;
   hint: string;
@@ -2366,40 +2519,42 @@ const GRADE_SEGMENTS: {
   // Colour appears only while pressed: pale tint, coloured label and a
   // bold 3px coloured outline (inset shadow, so layout never shifts).
   pressedClass: string;
-}[] = [
-  {
-    grade: "unknown",
-    label: "不认识",
-    hint: "本轮再现",
-    aria: "Again 不认识（本轮还会回来，明天再复习）",
-    pressedClass:
-      "bg-[var(--grade-unknown-bg)] font-bold text-[var(--grade-unknown-text)] shadow-[inset_0_0_0_3px_var(--grade-unknown-ring)]",
-  },
-  {
-    grade: "fuzzy",
-    label: "模糊",
-    hint: "1 天",
-    aria: "模糊（明天在强化复习再看一次）",
-    pressedClass:
-      "bg-[var(--grade-fuzzy-bg)] font-bold text-[var(--grade-fuzzy-text)] shadow-[inset_0_0_0_3px_var(--grade-fuzzy-ring)]",
-  },
-  {
-    grade: "known",
-    label: "认识",
-    hint: "3 天起",
-    aria: "Know it 认识（按记忆曲线复习）",
-    pressedClass:
-      "bg-[var(--grade-known-bg)] font-bold text-[var(--grade-known-text)] shadow-[inset_0_0_0_3px_var(--grade-known-ring)]",
-  },
-  {
-    grade: "mastered",
-    label: "已掌握",
-    hint: "不再出现",
-    aria: "已掌握（不再出现；新词会自动补充一个）",
-    pressedClass:
-      "bg-[var(--grade-mastered-bg)] font-bold text-[var(--grade-mastered-text)] shadow-[inset_0_0_0_3px_var(--grade-mastered-ring)]",
-  },
-];
+}[] {
+  return [
+    {
+      grade: "unknown",
+      label: t.gradeUnknown,
+      hint: t.gradeUnknownHint,
+      aria: t.gradeUnknownAria,
+      pressedClass:
+        "bg-[var(--grade-unknown-bg)] font-bold text-[var(--grade-unknown-text)] shadow-[inset_0_0_0_3px_var(--grade-unknown-ring)]",
+    },
+    {
+      grade: "fuzzy",
+      label: t.gradeFuzzy,
+      hint: t.gradeFuzzyHint,
+      aria: t.gradeFuzzyAria,
+      pressedClass:
+        "bg-[var(--grade-fuzzy-bg)] font-bold text-[var(--grade-fuzzy-text)] shadow-[inset_0_0_0_3px_var(--grade-fuzzy-ring)]",
+    },
+    {
+      grade: "known",
+      label: t.gradeKnown,
+      hint: t.gradeKnownHint,
+      aria: t.gradeKnownAria,
+      pressedClass:
+        "bg-[var(--grade-known-bg)] font-bold text-[var(--grade-known-text)] shadow-[inset_0_0_0_3px_var(--grade-known-ring)]",
+    },
+    {
+      grade: "mastered",
+      label: t.gradeMastered,
+      hint: t.gradeMasteredHint,
+      aria: t.gradeMasteredAria,
+      pressedClass:
+        "bg-[var(--grade-mastered-bg)] font-bold text-[var(--grade-mastered-text)] shadow-[inset_0_0_0_3px_var(--grade-mastered-ring)]",
+    },
+  ];
+}
 
 /*
  * Card top row, rendered inside each flipping face — the single
@@ -2415,6 +2570,7 @@ const GRADE_SEGMENTS: {
 function CardTopRow({
   chipLabel,
   kana,
+  t,
   active,
   shuffleDisabled,
   onShuffle,
@@ -2422,6 +2578,7 @@ function CardTopRow({
 }: {
   chipLabel: string;
   kana: string;
+  t: Strings;
   active: boolean;
   shuffleDisabled: boolean;
   onShuffle: () => void;
@@ -2434,7 +2591,7 @@ function CardTopRow({
         onClick={onShuffle}
         disabled={shuffleDisabled}
         tabIndex={active ? 0 : -1}
-        aria-label="打乱剩余单词顺序"
+        aria-label={t.shuffleAria}
         onPointerDown={(e) => e.stopPropagation()}
         onPointerUp={(e) => e.stopPropagation()}
         className="flex h-10 w-10 items-center justify-center text-[var(--dim)] disabled:opacity-30"
@@ -2446,7 +2603,7 @@ function CardTopRow({
       </span>
       <button
         type="button"
-        aria-label={`朗读 ${kana}`}
+        aria-label={t.speakAria(kana)}
         tabIndex={active ? 0 : -1}
         onPointerDown={(e) => e.stopPropagation()}
         onPointerUp={(e) => e.stopPropagation()}
@@ -2496,10 +2653,13 @@ function DeckView({
   autoStart,
   data,
   today,
+  t,
+  lang,
   onExit,
   onContinue,
   canContinue,
   onThemeChange,
+  onLanguageChange,
 }: {
   partition: PartitionKey;
   // 开始背词 / 复习 on the front page go straight into the cards; the
@@ -2507,15 +2667,17 @@ function DeckView({
   autoStart: boolean;
   data: Overview;
   today: string;
+  t: Strings;
+  lang: UiLanguage;
   onExit: () => void;
-  // 继续学习 on the completion page: opens the next group, resolving
-  // false when there is no next group to open.
   onContinue: () => Promise<boolean>;
   canContinue: boolean;
   onThemeChange: (t: Appearance | null) => void;
+  onLanguageChange: (l: UiLanguage | null) => void;
 }) {
   const queryClient = useQueryClient();
-  const meta = PARTITION_META[partition];
+  const direction = bookDirection(data.settings.currentBook);
+  const metaTitle = partitionTitle(t, partition);
   // Start-of-study sheet first (今日学习计划）; tapping 开始 enters the deck.
   const [started, setStarted] = useState(autoStart);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -2619,7 +2781,7 @@ function DeckView({
     },
     onError: (_error, args) => {
       if (args.grade === "mastered") setPendingReplacement((n) => Math.max(0, n - 1));
-      setSaveError("评分保存失败，请检查网络后重试");
+      setSaveError(t.gradeSaveFail);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["overview", today] }),
   });
@@ -2876,10 +3038,10 @@ function DeckView({
   const reviewCount = isNewDeck ? 0 : queue.length;
   const newCount = isNewDeck ? queue.length : 0;
   const chipLabel = current
-    ? `${current.state === "new" ? "新词" : "复习"}${current.freq ? ` · ${current.book} ${current.freq}` : ""}`
+    ? `${current.state === "new" ? t.newWord : t.reviewWord}${current.freq ? ` · ${current.book} ${current.freq}` : direction === "zh" ? ` · ${bookExam(current.book)} ${bookLevel(current.book)}` : ""}`
     : isNewDeck
-      ? "新词"
-      : "复习";
+      ? t.newWord
+      : t.reviewWord;
 
   const header = (
     <header className="px-5 pb-1 pt-safe">
@@ -2887,21 +3049,21 @@ function DeckView({
         <button
           type="button"
           onClick={onExit}
-          aria-label="结束本次学习"
+          aria-label={t.endSession}
           className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
         >
           <X size={26} strokeWidth={2.2} />
         </button>
         <p
           className="text-[19px] font-bold tabular-nums tracking-wide text-[var(--text)]"
-          aria-label={`已完成 ${doneCount} / ${sessionTotal}`}
+          aria-label={t.completedAria(doneCount, sessionTotal)}
         >
           {doneCount} / {sessionTotal}
         </p>
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
-          aria-label="打开设置"
+          aria-label={t.openSettings}
           className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
         >
           <Settings size={24} aria-hidden="true" />
@@ -2926,7 +3088,7 @@ function DeckView({
                 <button
                   type="button"
                   onClick={onExit}
-                  aria-label="关闭，返回首页"
+                  aria-label={t.closeHome}
                   className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
                 >
                   <X size={26} strokeWidth={2.2} />
@@ -2934,7 +3096,7 @@ function DeckView({
                 <button
                   type="button"
                   onClick={() => setSettingsOpen(true)}
-                  aria-label="打开设置"
+                  aria-label={t.openSettings}
                   className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
                 >
                   <Settings size={24} aria-hidden="true" />
@@ -2948,28 +3110,26 @@ function DeckView({
                   className="absolute inset-x-5 bottom-0 top-3 rounded-t-[32px] border border-[var(--border)] bg-[var(--ghost)]"
                 >
                   <span className="absolute left-1/2 top-9 -translate-x-1/2 rounded-full bg-[var(--chip)] px-3.5 py-1 text-sm font-medium text-[var(--text-2)]">
-                    {isNewDeck ? "新词" : "复习"}
+                    {isNewDeck ? t.newWord : t.reviewWord}
                   </span>
                 </div>
                 <section
-                  aria-label="今日学习计划"
+                  aria-label={t.planAria}
                   className="sheet-up absolute inset-x-0 bottom-0 rounded-t-[28px] bg-[var(--surface)] px-6 pb-safe pt-3 shadow-[0_-8px_32px_rgba(0,0,0,0.12)]"
                 >
                   <span aria-hidden="true" className="mx-auto block h-1.5 w-12 rounded-full bg-[var(--faint)]" />
-                  <h2 className="mt-5 text-[26px] font-bold leading-tight text-[var(--text)]">今日学习计划</h2>
+                  <h2 className="mt-5 text-[26px] font-bold leading-tight text-[var(--text)]">{t.todayPlan}</h2>
                   <p className="mt-1.5 text-sm text-[var(--dim)]">
-                    {meta.title}
-                    {isNewDeck
-                      ? ` · 今日新学 ${quotaCount}/${data.today.goal}（已掌握自动补新词）`
-                      : " · 到期卡片优先"}
+                    {metaTitle}
+                    {isNewDeck ? t.planSubNew(quotaCount, data.today.goal) : t.planSubDue}
                   </p>
                   <div className="mt-5 grid grid-cols-2 gap-3.5">
                     <div className="rounded-[24px] bg-[var(--tile-mint)] px-4 py-6 text-center">
-                      <p className="text-[17px] font-semibold text-[var(--tile-mint-text)]">待复习</p>
+                      <p className="text-[17px] font-semibold text-[var(--tile-mint-text)]">{t.dueReview}</p>
                       <p className="mt-2 text-5xl font-bold tabular-nums text-[var(--tile-mint-text)]">{reviewCount}</p>
                     </div>
                     <div className="rounded-[24px] bg-[var(--tile-lav)] px-4 py-6 text-center">
-                      <p className="text-[17px] font-semibold text-[var(--tile-lav-text)]">新词</p>
+                      <p className="text-[17px] font-semibold text-[var(--tile-lav-text)]">{t.newWord}</p>
                       <p className="mt-2 text-5xl font-bold tabular-nums text-[var(--tile-lav-text)]">{newCount}</p>
                     </div>
                   </div>
@@ -2977,10 +3137,10 @@ function DeckView({
                     type="button"
                     onClick={() => setStarted(true)}
                     disabled={queue.length === 0}
-                    aria-label={`开始学习${meta.title}`}
+                    aria-label={t.startPlanAria(metaTitle)}
                     className="mb-7 mt-6 h-14 w-full rounded-full bg-[#3d5afe] text-lg font-semibold text-white transition-opacity disabled:opacity-40"
                   >
-                    开始
+                    {t.startBtn}
                   </button>
                 </section>
               </div>
@@ -2994,7 +3154,7 @@ function DeckView({
             <OneScreen.Fill>
               {!current && pendingReplacement > 0 ? (
                 <div className="flex h-full flex-col items-center justify-center px-8 text-center">
-                  <p className="text-lg font-medium text-[var(--dim)]">已跳过认识的词，正在补充新词…</p>
+                  <p className="text-lg font-medium text-[var(--dim)]">{t.drawingReplacement}</p>
                 </div>
               ) : finished || !current ? (
                 /* Completion page, after the user's reference photo but
@@ -3002,67 +3162,65 @@ function DeckView({
                    and 结束学习 / 继续学习 at the bottom. No emoji and
                    no self-test picker. */
                 <section
-                  aria-label="本组学习完成"
+                  aria-label={t.groupDoneAria}
                   className="mx-auto flex h-full w-full max-w-md flex-col px-6 pb-safe pt-safe text-center"
                 >
                   <div className="flex min-h-0 flex-1 flex-col items-center justify-center py-6">
                     <CompletionMedal />
                     <h2 className="mt-5 text-[28px] font-bold leading-tight tracking-wide text-[var(--text)]">
-                      完成
+                      {t.complete}
                     </h2>
                     <dl
-                      aria-label={`本组统计：记忆 ${memoryCount} 次，晋级 ${promotedCount} 词，已掌握 ${masteredCount} 词`}
+                      aria-label={t.groupStatsAria(memoryCount, promotedCount, masteredCount)}
                       className="mt-12 grid w-full grid-cols-3 divide-x divide-[var(--border)]"
                     >
                       <div className="px-2">
                         <dd className="text-[28px] font-bold leading-tight tabular-nums text-[var(--text)]">
                           {memoryCount}
-                          <span className="ml-1 text-sm font-medium text-[var(--dim)]">次</span>
+                          <span className="ml-1 text-sm font-medium text-[var(--dim)]">{t.timesUnit}</span>
                         </dd>
-                        <dt className="mt-1 text-sm text-[var(--dim)]">记忆</dt>
+                        <dt className="mt-1 text-sm text-[var(--dim)]">{t.memory}</dt>
                       </div>
                       <div className="px-2">
                         <dd className="text-[28px] font-bold leading-tight tabular-nums text-[var(--text)]">
                           {promotedCount}
-                          <span className="ml-1 text-sm font-medium text-[var(--dim)]">词</span>
+                          <span className="ml-1 text-sm font-medium text-[var(--dim)]">{t.wordsUnit(0).replace(/^0\s*/, "")}</span>
                         </dd>
-                        <dt className="mt-1 text-sm text-[var(--dim)]">晋级</dt>
+                        <dt className="mt-1 text-sm text-[var(--dim)]">{t.promoted}</dt>
                       </div>
                       <div className="px-2">
                         <dd className="text-[28px] font-bold leading-tight tabular-nums text-[var(--text)]">
                           {masteredCount}
-                          <span className="ml-1 text-sm font-medium text-[var(--dim)]">词</span>
+                          <span className="ml-1 text-sm font-medium text-[var(--dim)]">{t.wordsUnit(0).replace(/^0\s*/, "")}</span>
                         </dd>
-                        <dt className="mt-1 text-sm text-[var(--dim)]">已掌握</dt>
+                        <dt className="mt-1 text-sm text-[var(--dim)]">{t.mastered}</dt>
                       </div>
                     </dl>
                   </div>
                   {(!canContinue || continueUnavailable) && (
                     <p role="status" className="pb-3 text-sm text-[var(--dim)]">
-                      暂时没有下一组了
+                      {t.noNextGroup}
                     </p>
                   )}
                   <div className="flex shrink-0 flex-col gap-3 pb-6">
                     <button
                       type="button"
                       onClick={onExit}
-                      aria-label="结束学习，返回首页"
+                      aria-label={t.endStudyAria}
                       className="h-14 w-full rounded-full bg-[var(--surface)] text-lg font-semibold text-[var(--text-2)] shadow-[var(--panel-shadow)]"
                     >
-                      结束学习
+                      {t.endStudy}
                     </button>
                     <button
                       type="button"
                       onClick={handleContinue}
                       disabled={!canContinue || continuing || continueUnavailable}
                       aria-label={
-                        !canContinue || continueUnavailable
-                          ? "继续学习，暂时没有下一组"
-                          : "继续学习下一组单词"
+                        !canContinue || continueUnavailable ? t.continueNoneAria : t.continueAria
                       }
                       className="h-14 w-full rounded-full bg-[#3d5afe] text-lg font-semibold text-white transition-opacity disabled:opacity-40"
                     >
-                      继续学习
+                      {t.continueStudy}
                     </button>
                   </div>
                 </section>
@@ -3082,7 +3240,7 @@ function DeckView({
                       setDragX(null);
                     }}
                     role="button"
-                    aria-label={revealed ? `${current.kanji}，${current.meaningZh}，点按翻回正面` : `单词 ${current.kana}，点按显示释义`}
+                    aria-label={revealed ? t.cardBackAria(current.headword, current.meaning) : t.cardFrontAria(direction === "zh" ? current.headword : current.reading)}
                   >
                     {dragGrade === "known" && (
                       <span className="absolute right-5 top-20 z-20 rotate-[-8deg] rounded-lg border-[3px] border-[#22a355] px-3 py-1 text-lg font-extrabold tracking-wide text-[#22a355]">
@@ -3101,7 +3259,8 @@ function DeckView({
                       >
                         <CardTopRow
                           chipLabel={chipLabel}
-                          kana={current.kana}
+                          kana={current.reading}
+                          t={t}
                           active={!revealed}
                           shuffleDisabled={queue.length < 2}
                           onShuffle={shuffle}
@@ -3115,21 +3274,28 @@ function DeckView({
                           <p
                             className="jp-serif whitespace-nowrap text-center leading-tight tracking-[0.04em] text-[var(--text)]"
                             style={{
-                              fontSize: current.kana.length > 5 ? 42 : current.kana.length > 4 ? 50 : current.kana.length > 3 ? 60 : 72,
+                              fontSize:
+                                (direction === "zh" ? current.headword : current.reading).length > 5
+                                  ? 42
+                                  : (direction === "zh" ? current.headword : current.reading).length > 4
+                                    ? 50
+                                    : (direction === "zh" ? current.headword : current.reading).length > 3
+                                      ? 60
+                                      : 72,
                             }}
                           >
-                            {current.kana}
+                            {direction === "zh" ? current.headword : current.reading}
                           </p>
-                          <p className="mt-5 text-xl text-[var(--dim)]">{current.romaji}</p>
+                          <p className="mt-5 text-xl text-[var(--dim)]">{direction === "zh" ? current.reading : current.romanization}</p>
                         </div>
                         <div className="relative flex items-center justify-center">
                           <p className="flex items-center gap-1.5 text-sm text-[var(--faint)]">
                             <Hand size={16} aria-hidden="true" />
-                            点按翻卡
+                            {t.tapFlip}
                           </p>
                           {revealMs > 0 && (
                             <span className="absolute bottom-0 right-0">
-                              <CountdownRing remainingMs={remainingMs} totalMs={revealMs} />
+                              <CountdownRing remainingMs={remainingMs} totalMs={revealMs} t={t} />
                             </span>
                           )}
                         </div>
@@ -3146,7 +3312,8 @@ function DeckView({
                       >
                         <CardTopRow
                           chipLabel={chipLabel}
-                          kana={current.kana}
+                          kana={current.reading}
+                          t={t}
                           active={revealed}
                           shuffleDisabled={queue.length < 2}
                           onShuffle={shuffle}
@@ -3163,10 +3330,10 @@ function DeckView({
                           <p
                             className="jp-serif whitespace-nowrap leading-tight text-[var(--text)]"
                             style={{
-                              fontSize: current.kanji.length > 5 ? 30 : current.kanji.length > 4 ? 34 : current.kanji.length > 3 ? 40 : 46,
+                              fontSize: current.headword.length > 5 ? 30 : current.headword.length > 4 ? 34 : current.headword.length > 3 ? 40 : 46,
                             }}
                           >
-                            {current.kanji}
+                            {current.headword}
                           </p>
                           {/* Pronunciation gets its own line — kana and
                               romaji, a touch smaller than the kanji — and
@@ -3177,20 +3344,22 @@ function DeckView({
                               The top chip already carries 新词/复习 and
                               the frequency, so no second tag row here. */}
                           <p className="mt-2.5 text-[17px] font-medium leading-snug tracking-wide text-[var(--text-2)]">
-                            {current.kana}
-                            <span className="ml-2.5 text-[15px] font-normal text-[var(--dim)]">
-                              {current.romaji}
-                            </span>
+                            {current.reading}
+                            {direction === "ja" && (
+                              <span className="ml-2.5 text-[15px] font-normal text-[var(--dim)]">
+                                {current.romanization}
+                              </span>
+                            )}
                           </p>
                           {(current.accent || current.pos) && (
                             <p className="mt-1.5 text-[13px] leading-snug tracking-wide text-[var(--dim)]">
-                              {current.accent && <span>音调 {current.accent}</span>}
+                              {current.accent && <span>{t.accent} {current.accent}</span>}
                               {current.accent && current.pos && <span> · </span>}
                               {current.pos && <span>{current.pos}</span>}
                             </p>
                           )}
                           <p className="mt-3.5 text-lg font-medium leading-relaxed text-[var(--text)]">
-                            {current.meaningZh}
+                            {current.meaning}
                           </p>
                           {/* Example block: one centred column — label with
                               its speaker, the sentence, then the translation
@@ -3199,12 +3368,12 @@ function DeckView({
                           <div className="mt-5 w-full border-t border-[var(--border)] pt-4">
                             <div className="flex items-center justify-center gap-1">
                               <span className="text-xs font-medium tracking-[0.2em] text-[var(--faint)]">
-                                例句
+                                {t.example}
                               </span>
                               <button
                                 type="button"
                                 tabIndex={revealed ? 0 : -1}
-                                aria-label="朗读例句"
+                                aria-label={t.speakExample}
                                 onPointerDown={(e) => e.stopPropagation()}
                                 onPointerUp={(e) => e.stopPropagation()}
                                 onClick={(e) => {
@@ -3217,10 +3386,10 @@ function DeckView({
                               </button>
                             </div>
                             <p className="jp-serif mt-2 text-center text-[15px] leading-[1.75] text-[var(--text-2)]">
-                              {current.exampleJa}
+                              {current.example}
                             </p>
                             <p className="mt-1.5 text-center text-sm leading-relaxed text-[var(--dim)]">
-                              {current.exampleZh}
+                              {current.exampleMeaning}
                             </p>
                           </div>
                         </div>
@@ -3243,13 +3412,13 @@ function DeckView({
                       are muted grey-navy. Only the pressed segment gets
                       colour — tint, coloured label, bold outline. The
                       2px gaps show the pale page as hairline dividers. */}
-                  <div role="group" aria-label="评分" className="grid grid-cols-4 gap-[2px]">
-                    {GRADE_SEGMENTS.map((seg, i) => {
+                  <div role="group" aria-label={t.gradeGroupAria} className="grid grid-cols-4 gap-[2px]">
+                    {gradeSegments(t).map((seg, i) => {
                       const lit = litGrade === seg.grade;
                       const radius =
                         i === 0
                           ? "rounded-l-full"
-                          : i === GRADE_SEGMENTS.length - 1
+                          : i === 3
                             ? "rounded-r-full"
                             : "rounded-[3px]";
                       return (
@@ -3272,7 +3441,7 @@ function DeckView({
                     })}
                   </div>
                   <div className="grid grid-cols-4 pt-2 text-center text-[13px] font-medium text-[var(--grade-label)]">
-                    {GRADE_SEGMENTS.map((seg) => (
+                    {gradeSegments(t).map((seg) => (
                       <span key={seg.grade}>{seg.hint}</span>
                     ))}
                   </div>
@@ -3296,12 +3465,12 @@ function DeckView({
             role="status"
             className="pointer-events-none fixed bottom-28 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#232946]/90 px-4 py-2 text-sm font-medium text-white shadow-lg"
           >
-            已跳过认识的词，补充一个新词
+            {t.replacementNote}
           </p>
         )
       )}
       {settingsOpen && (
-        <SettingsPanel data={data} today={today} onClose={() => setSettingsOpen(false)} onThemeChange={onThemeChange} />
+        <SettingsPanel data={data} today={today} t={t} lang={lang} onClose={() => setSettingsOpen(false)} onThemeChange={onThemeChange} onLanguageChange={onLanguageChange} />
       )}
     </div>
   );
