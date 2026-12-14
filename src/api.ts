@@ -135,6 +135,12 @@ export interface Settings {
   language: UiLanguage;
   /** Card-front display choices; synced with the rest of the store. */
   cardFront: CardFrontDisplay;
+  /** Cards graded per day goal (stats ring); separate from new-words goal. */
+  cardsGoal: number;
+  /** UI chime sounds on grading / correct spelling. */
+  sounds: boolean;
+  /** Colour HSK hanzi by tone (off = plain, recall tones yourself). */
+  toneColours: boolean;
 }
 
 export interface Overview {
@@ -157,6 +163,14 @@ export interface Overview {
     skippedKnown: number;
   };
   activity: { day: string; reviews: number }[];
+  stats: {
+    streak: number;
+    totalLearned: number;
+    totalMastered: number;
+    cardsToday: number;
+    cardsGoal: number;
+    wordOfDay: Word | null;
+  };
 }
 
 interface Progress {
@@ -203,6 +217,9 @@ export const emptyStore = (): Store => ({
     currentBook: "N3",
     language: "zh",
     cardFront: defaultCardFront(),
+    cardsGoal: 30,
+    sounds: true,
+    toneColours: true,
   },
   progress: {},
   studyDays: {},
@@ -243,6 +260,9 @@ export function normalizeStore(raw: unknown): Store | null {
   if (mergedSettings.language !== "ja" && mergedSettings.language !== "zh")
     mergedSettings.language = "zh";
   mergedSettings.cardFront = normalizeCardFront(parsed.settings.cardFront);
+  if (![10, 20, 30, 50, 100].includes(mergedSettings.cardsGoal)) mergedSettings.cardsGoal = 30;
+  if (typeof mergedSettings.sounds !== "boolean") mergedSettings.sounds = true;
+  if (typeof mergedSettings.toneColours !== "boolean") mergedSettings.toneColours = true;
   return {
     settings: mergedSettings,
     ...(Object.keys(profile).length ? { profile } : {}),
@@ -556,11 +576,37 @@ async function getOverview(args: { today: string }): Promise<Overview> {
   const todayRow = store.studyDays[args.today];
   const activity: Overview["activity"] = [];
   const todayDate = new Date(`${args.today}T00:00:00`);
-  for (let i = 34; i >= 0; i--) {
+  for (let i = 370; i >= 0; i--) {
     const key = toDayKey(new Date(todayDate.getTime() - i * DAY_MS));
     activity.push({ day: key, reviews: store.studyDays[key]?.reviews ?? 0 });
   }
   const counted = countedToday(store, args.today, currentBook);
+  // Stats page: streak of consecutive study days ending today (or
+  // yesterday, so an unfinished today does not break it), totals
+  // across every book, and a deterministic word of the day.
+  let streak = 0;
+  {
+    let cursor = new Date(`${args.today}T00:00:00`).getTime();
+    if (!(store.studyDays[args.today]?.reviews > 0)) cursor -= DAY_MS;
+    while (store.studyDays[toDayKey(new Date(cursor))]?.reviews > 0) {
+      streak += 1;
+      cursor -= DAY_MS;
+    }
+  }
+  let totalLearned = 0;
+  let totalMastered = 0;
+  for (const entry of books) {
+    totalLearned += entry.learned;
+    totalMastered += entry.mastered;
+  }
+  let wordOfDay: Word | null = null;
+  if (catalog.length) {
+    let hash = 0;
+    const seed = `${args.today}:${currentBook}`;
+    for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+    const idx = hash % catalog.length;
+    wordOfDay = toWord(currentBook, idx, catalog[idx]!, store.progress[progressKey(currentBook, idx + 1)]);
+  }
   return {
     settings: store.settings,
     books,
@@ -581,6 +627,14 @@ async function getOverview(args: { today: string }): Promise<Overview> {
       skippedKnown: counted.skippedKnown,
     },
     activity,
+    stats: {
+      streak,
+      totalLearned,
+      totalMastered,
+      cardsToday: todayRow?.reviews ?? 0,
+      cardsGoal: store.settings.cardsGoal,
+      wordOfDay,
+    },
   };
 }
 
@@ -697,6 +751,9 @@ async function updateSettings(args: {
   appearance: "light" | "dark";
   language?: UiLanguage;
   cardFront?: CardFrontDisplay;
+  cardsGoal?: number;
+  sounds?: boolean;
+  toneColours?: boolean;
 }): Promise<{ settings: Settings }> {
   const store = loadStore();
   store.settings = {
@@ -706,6 +763,11 @@ async function updateSettings(args: {
     appearance: args.appearance,
     language: args.language ?? store.settings.language ?? "zh",
     cardFront: normalizeCardFront(args.cardFront ?? store.settings.cardFront),
+    cardsGoal: [10, 20, 30, 50, 100].includes(args.cardsGoal ?? 0)
+      ? (args.cardsGoal as number)
+      : store.settings.cardsGoal,
+    sounds: args.sounds ?? store.settings.sounds,
+    toneColours: args.toneColours ?? store.settings.toneColours,
   };
   trimPendingToGoal(store, args.today, args.dailyGoal, store.settings.currentBook);
   await topUpNewWords(store, args.today, store.settings.currentBook);

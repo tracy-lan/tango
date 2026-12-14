@@ -139,3 +139,12 @@ export function cmnSyllableUrls(pinyin: string, hanzi: string): string[][] | nul
     return urls;
   });
 }
+
+/** Tone number (1-5) per hanzi character, for tone-coloured display. */
+export function hanziTones(pinyin: string, hanzi: string): number[] | null {
+  const syllables = pinyinToSyllables(pinyin, hanzi);
+  if (!syllables) return null;
+  const tones = syllables.map((s) => Number(s.slice(-1)) || 5);
+  while (tones.length < [...hanzi].length) tones.push(tones[tones.length - 1] ?? 5);
+  return tones;
+}

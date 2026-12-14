@@ -38,8 +38,8 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f7f7fa;
-  --surface: #ffffff;
+  --bg: #f3f1ec;
+  --surface: #fdfcf9;
   --surface-2: #eceef4;
   --text: #232946;
   --text-2: #3c4260;
@@ -47,6 +47,9 @@
   --faint: #a8adc4;
   --border: #e9eaf1;
   --accent: #3d5afe;
+  --green: #1d9e63;
+  --green-soft: #d9f2e2;
+  --flame: #f59e0b;
   --on-accent: #ffffff;
   --chip: #e6e8ff;
   --tile-mint: #e2f7ec;
@@ -110,6 +113,9 @@
   --faint: #62626e;
   --border: #2e2e38;
   --accent: #5b74ff;
+  --green: #2fbf71;
+  --green-soft: #15402a;
+  --flame: #f5a623;
   --on-accent: #ffffff;
   --chip: #262a4d;
   --tile-mint: #123527;
@@ -367,4 +373,10 @@ body {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
     min-height: 2rem;
   }
+}
+
+/* Desktop: study card gets a comfortable max width instead of
+   stretching across a laptop screen. */
+@media (min-width: 900px) {
+  .study-card { max-width: 720px; margin-inline: auto; }
 }

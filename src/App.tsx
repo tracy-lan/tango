@@ -3,12 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen } from "./onescreen";
 import {
   ArrowLeftRight,
+  BarChart3,
   BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
   Dumbbell,
   Hand,
+  Home,
   Keyboard,
   Lightbulb,
   LogOut,
@@ -30,7 +32,7 @@ import {
   type CardFrontDisplay,
 } from "./api";
 import { STRINGS, type Direction, type Strings, type UiLanguage } from "./i18n";
-import { cmnSyllableUrls, cmnWordUrls } from "./cmnAudio";
+import { cmnSyllableUrls, cmnWordUrls, hanziTones } from "./cmnAudio";
 import {
   getAuthState,
   initAuth,
@@ -421,13 +423,16 @@ function playTone(
 }
 
 /** 答对了： a cheerful rising ding-ding (B5 -> E6). */
+let soundsEnabled = true;
 function playCorrectSound() {
+  if (!soundsEnabled) return;
   playTone(987.77, 0, 0.16);
   playTone(1318.51, 0.11, 0.34);
 }
 
 /** One soft tone per flashcard grade, matching its meaning. */
 function playGradeSound(grade: Grade) {
+  if (!soundsEnabled) return;
   if (grade === "unknown") {
     // Low, gently descending — not a buzzer.
     playTone(261.63, 0, 0.22, 196);
@@ -455,6 +460,8 @@ function FreqChip({ book, freq }: { book: string; freq: string | null }) {
 
 type View =
   | { kind: "home" }
+  | { kind: "stats" }
+  | { kind: "me" }
   // `session` distinguishes one group from the next when 继续学习 on
   // the completion page opens another group in the same partition, so
   // the deck remounts with a fresh queue and fresh session stats.
@@ -550,6 +557,7 @@ export function App() {
   }
 
   const data = overview.data;
+  soundsEnabled = data.settings.sounds;
 
   // 继续学习 on the completion page: open the next group with the same
   // priority as 开始背词 on the home screen (pending new words, then
@@ -614,7 +622,17 @@ export function App() {
       ) : view.kind === "spelling" ? (
         <SpellingView data={data} today={today} t={t} onExit={() => setView({ kind: "home" })} />
       ) : (
-        <HomeView data={data} today={today} auth={auth} t={t} lang={lang} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} onLanguageChange={setLangOverride} />
+        <>
+          <TopNav view={view} auth={auth} t={t} onOpen={(v) => setView(v)} />
+          {view.kind === "stats" ? (
+            <StatsView data={data} today={today} t={t} lang={lang} />
+          ) : view.kind === "me" ? (
+            <MeView data={data} today={today} auth={auth} t={t} lang={lang} onThemeChange={setThemeOverride} onLanguageChange={setLangOverride} />
+          ) : (
+            <HomeView data={data} today={today} auth={auth} t={t} lang={lang} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} onLanguageChange={setLangOverride} />
+          )}
+          <BottomNav view={view} t={t} onOpen={(v) => setView(v)} />
+        </>
       )}
     </div>
   );
@@ -642,9 +660,7 @@ function HomeView({
   onLanguageChange: (l: UiLanguage | null) => void;
 }) {
   const direction = bookDirection(data.settings.currentBook);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [bookPickerOpen, setBookPickerOpen] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
   // The two actions that matter on the front page: 开始背词 (today's new
   // words) and 复习 (words the user has been having trouble with —
   // 不认识/模糊 in 强化复习 plus reviews that are due). Below them, two
@@ -684,15 +700,15 @@ function HomeView({
 
   return (
     <div className="bg-[var(--bg)] text-[var(--text)]">
-      <OneScreen>
-        <main className="mx-auto flex h-full w-full max-w-xl flex-col px-5 pb-safe pt-safe">
-          <div className="flex items-center justify-between pt-3">
+      <div className="flex h-dvh flex-col overflow-hidden min-[900px]:h-auto min-[900px]:min-h-[calc(100dvh-65px)] min-[900px]:overflow-visible">
+        <main className="mx-auto flex h-full w-full max-w-xl flex-col px-5 pb-24 pt-safe min-[900px]:grid min-[900px]:max-w-6xl min-[900px]:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)] min-[900px]:grid-rows-[auto_1fr] min-[900px]:gap-x-6 min-[900px]:px-8 min-[900px]:pb-10">
+          <div className="flex items-center justify-between pt-3 min-[900px]:hidden">
             <h1 className="text-[22px] font-semibold tracking-wide">Tango</h1>
             <div className="flex items-center gap-2">
-              <AccountButton auth={auth} t={t} onClick={() => setAccountOpen(true)} />
+              <AccountButton auth={auth} t={t} onClick={() => onOpen({ kind: "me" })} />
               <button
                 type="button"
-                onClick={() => setSettingsOpen(true)}
+                onClick={() => onOpen({ kind: "me" })}
                 aria-label={t.openSettings}
                 className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]"
               >
@@ -703,7 +719,7 @@ function HomeView({
 
           <section
             aria-label={t.bookStatsAria}
-            className="mt-4 rounded-3xl bg-[var(--surface)] px-4 py-4 shadow-[var(--panel-shadow)]"
+            className="mt-4 rounded-3xl bg-[var(--surface)] px-4 py-4 shadow-[var(--panel-shadow)] min-[900px]:col-start-1 min-[900px]:mt-6 min-[900px]:px-6 min-[900px]:py-6"
           >
             <div className="flex gap-4">
               {/* Book cover for the vocabulary book currently being studied. */}
@@ -775,8 +791,8 @@ function HomeView({
             </dl>
           </section>
 
-          <OneScreen.Fill>
-            <section aria-label={t.startSectionAria} className="flex h-full flex-col gap-3 py-4">
+          <div className="min-h-0 flex-1 overflow-hidden min-[900px]:overflow-visible">
+            <section aria-label={t.startSectionAria} className="flex h-full flex-col gap-3 py-4 min-[900px]:col-start-1">
               {/* The one obvious place to press to begin: 开始背词 —
                   white like the rest, standing out by its blue play
                   icon and larger title rather than sheer size. It sits
@@ -905,16 +921,16 @@ function HomeView({
                 </button>
               </div>
             </section>
-          </OneScreen.Fill>
+          </div>
+          <aside className="hidden min-[900px]:col-start-2 min-[900px]:row-span-2 min-[900px]:row-start-1 min-[900px]:mt-6 min-[900px]:flex min-[900px]:flex-col min-[900px]:gap-4">
+            <StatsPreview data={data} t={t} onOpen={() => onOpen({ kind: "stats" })} />
+            <WordOfDayCard data={data} t={t} />
+          </aside>
         </main>
-      </OneScreen>
-      {settingsOpen && (
-        <SettingsPanel data={data} today={today} t={t} lang={lang} onClose={() => setSettingsOpen(false)} onThemeChange={onThemeChange} onLanguageChange={onLanguageChange} />
-      )}
+      </div>
       {bookPickerOpen && (
         <BookPicker data={data} today={today} t={t} onClose={() => setBookPickerOpen(false)} />
       )}
-      {accountOpen && <AccountSheet auth={auth} t={t} onClose={() => setAccountOpen(false)} />}
     </div>
   );
 }
@@ -1408,12 +1424,14 @@ function SettingsPanel({
   onClose,
   onThemeChange,
   onLanguageChange,
+  embedded = false,
 }: {
   data: Overview;
   today: string;
   t: Strings;
   lang: UiLanguage;
   onClose: () => void;
+  embedded?: boolean;
   onThemeChange: (t: Appearance | null) => void;
   onLanguageChange: (l: UiLanguage | null) => void;
 }) {
@@ -1436,6 +1454,9 @@ function SettingsPanel({
   // Only the card-front section for the current book's direction is
   // shown (JLPT → Japanese, HSK → Chinese); both stay persisted.
   const direction = bookDirection(data.settings.currentBook);
+  const [cardsGoal, setCardsGoal] = useState(data.settings.cardsGoal);
+  const [sounds, setSounds] = useState(data.settings.sounds);
+  const [toneColours, setToneColours] = useState(data.settings.toneColours);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const save = useMutation({
@@ -1445,15 +1466,10 @@ function SettingsPanel({
       appearance: Appearance;
       language: UiLanguage;
       cardFront: CardFrontDisplay;
-    }) =>
-      api.updateSettings({
-        today,
-        dailyGoal: next.dailyGoal,
-        countdownSeconds: next.countdownSeconds,
-        appearance: next.appearance,
-        language: next.language,
-        cardFront: next.cardFront,
-      }),
+      cardsGoal: number;
+      sounds: boolean;
+      toneColours: boolean;
+    }) => api.updateSettings({ today, ...next }),
     onSuccess: () => setSaveError(null),
     onError: () => {
       setSaveError(t.settingsSaveFail);
@@ -1462,33 +1478,37 @@ function SettingsPanel({
       setAppearance(data.settings.appearance);
       setLanguage(data.settings.language);
       setCardFront(normalizeCardFront(data.settings.cardFront));
+      setCardsGoal(data.settings.cardsGoal);
+      setSounds(data.settings.sounds);
+      setToneColours(data.settings.toneColours);
       onThemeChange(null);
       onLanguageChange(null);
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["overview", today] }),
   });
 
+  const current = () => ({ dailyGoal, countdownSeconds, appearance, language, cardFront, cardsGoal, sounds, toneColours });
   const chooseGoal = (goal: DailyGoal) => {
     if (goal === dailyGoal || save.isPending) return;
     setDailyGoal(goal);
-    save.mutate({ dailyGoal: goal, countdownSeconds, appearance, language, cardFront });
+    save.mutate({ ...current(), dailyGoal: goal });
   };
   const chooseCountdown = (seconds: CountdownSeconds) => {
     if (seconds === countdownSeconds || save.isPending) return;
     setCountdownSeconds(seconds);
-    save.mutate({ dailyGoal, countdownSeconds: seconds, appearance, language, cardFront });
+    save.mutate({ ...current(), countdownSeconds: seconds });
   };
   const chooseAppearance = (next: Appearance) => {
     if (next === appearance || save.isPending) return;
     setAppearance(next);
     onThemeChange(next);
-    save.mutate({ dailyGoal, countdownSeconds, appearance: next, language, cardFront });
+    save.mutate({ ...current(), appearance: next });
   };
   const chooseLanguage = (next: UiLanguage) => {
     if (next === language || save.isPending) return;
     setLanguage(next);
     onLanguageChange(next);
-    save.mutate({ dailyGoal, countdownSeconds, appearance, language: next, cardFront });
+    save.mutate({ ...current(), language: next });
   };
   // Card-front checkboxes. The last remaining text element in a
   // direction cannot be unchecked (its checkbox is disabled), so the
@@ -1503,7 +1523,23 @@ function SettingsPanel({
       [dir]: { ...cardFront[dir], [key]: !cardFront[dir][key as keyof (typeof cardFront)[typeof dir]] },
     });
     setCardFront(next);
-    save.mutate({ dailyGoal, countdownSeconds, appearance, language, cardFront: next });
+    save.mutate({ ...current(), cardFront: next });
+  };
+
+  const chooseCardsGoal = (goal: number) => {
+    if (goal === cardsGoal || save.isPending) return;
+    setCardsGoal(goal);
+    save.mutate({ ...current(), cardsGoal: goal });
+  };
+  const toggleSounds = () => {
+    if (save.isPending) return;
+    setSounds(!sounds);
+    save.mutate({ ...current(), sounds: !sounds });
+  };
+  const toggleToneColours = () => {
+    if (save.isPending) return;
+    setToneColours(!toneColours);
+    save.mutate({ ...current(), toneColours: !toneColours });
   };
 
   const checkboxRow = (
@@ -1533,18 +1569,9 @@ function SettingsPanel({
       selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-2)] text-[var(--dim)]"
     }`;
 
-  return (
-    <div
-      className="fixed inset-0 z-20 flex items-end justify-center bg-black/60 sm:items-center"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t.settings}
-      onClick={onClose}
-    >
-      <div
-        className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+  const body = (
+    <>
+        {!embedded && (
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold">{t.settings}</h2>
           <button
@@ -1556,6 +1583,7 @@ function SettingsPanel({
             <X size={18} aria-hidden="true" />
           </button>
         </div>
+        )}
 
         <section aria-label={t.language} className="mt-5">
           <h3 className="font-medium">{t.language}</h3>
@@ -1609,8 +1637,8 @@ function SettingsPanel({
           </div>
         </section>
 
-        <section aria-label={t.dailyGoal} className="mt-6">
-          <h3 className="font-medium">{t.dailyGoal}</h3>
+        <section aria-label={t.newWordsGoal} className="mt-6">
+          <h3 className="font-medium">{t.newWordsGoal}</h3>
           <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
             {t.dailyGoalDesc}
           </p>
@@ -1658,6 +1686,26 @@ function SettingsPanel({
           )}
         </section>
 
+        <section aria-label={t.cardsGoalSetting} className="mt-6">
+          <h3 className="font-medium">{t.cardsGoalSetting}</h3>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{t.cardsGoalDesc}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {[10, 20, 30, 50, 100].map((goal) => (
+              <button key={goal} type="button" disabled={save.isPending}
+                aria-pressed={goal === cardsGoal} aria-label={t.cardsGoalAria(0, goal)}
+                onClick={() => chooseCardsGoal(goal)}
+                className={optionClass(goal === cardsGoal)}>
+                {goal}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <ToggleRow label={t.sounds} desc={t.soundsDesc} checked={sounds} disabled={save.isPending} onToggle={toggleSounds} />
+        {direction === "zh" && (
+          <ToggleRow label={t.toneColours} desc={t.toneColoursDesc} checked={toneColours} disabled={save.isPending} onToggle={toggleToneColours} />
+        )}
+
         {direction === "ja" && (
         <section aria-label={t.cardFrontJa} className="mt-6 pb-4">
           <h3 className="font-medium">{t.cardFrontJa}</h3>
@@ -1693,10 +1741,544 @@ function SettingsPanel({
           </div>
         </section>
         )}
+    </>
+  );
+  if (embedded) return <div>{body}</div>;
+  return (
+    <div
+      className="fixed inset-0 z-20 flex items-end justify-center bg-black/60 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t.settings}
+      onClick={onClose}
+    >
+      <div
+        className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {body}
       </div>
     </div>
   );
 }
+
+/* ------------------------- Navigation / pages ------------------------- */
+
+function FlameIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="shrink-0">
+      <path
+        fill="var(--flame)"
+        d="M12 2c.6 3.2-.4 5.2-1.8 7C8.9 10.7 7.5 12.2 7.5 15a4.5 4.5 0 0 0 9 0c0-1.6-.7-2.8-1.5-4-.3 1-.9 1.8-1.8 2.3.4-3.7-.2-8.2-1.2-11.3ZM12 22a7 7 0 0 1-7-7c0-3 1.7-5.2 3.2-7.1C9.8 5.9 11 4.2 11.2 2c3.4 2.2 5 5.4 4.7 9 .8-.6 1.4-1.5 1.8-2.6 1.4 1.9 2.3 4 2.3 6.6a7 7 0 0 1-7 7Z"
+      />
+    </svg>
+  );
+}
+
+function GoalRing({ done, goal, t, size = 44 }: { done: number; goal: number; t: Strings; size?: number }) {
+  const pct = goal > 0 ? Math.min(1, done / goal) : 0;
+  const r = (size - 6) / 2;
+  const c = 2 * Math.PI * r;
+  return (
+    <span
+      role="img"
+      aria-label={t.cardsGoalAria(done, goal)}
+      className="relative inline-flex shrink-0 items-center justify-center"
+      style={{ width: size, height: size }}
+    >
+      <svg width={size} height={size} className="-rotate-90" aria-hidden="true">
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--surface-2)" strokeWidth="5" />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          fill="none"
+          stroke="var(--green)"
+          strokeWidth="5"
+          strokeLinecap="round"
+          strokeDasharray={c}
+          strokeDashoffset={c * (1 - pct)}
+        />
+      </svg>
+    </span>
+  );
+}
+
+const NAV_ITEMS = [
+  { kind: "home", icon: Home },
+  { kind: "stats", icon: BarChart3 },
+  { kind: "me", icon: User },
+] as const;
+
+function navLabel(t: Strings, kind: (typeof NAV_ITEMS)[number]["kind"]): string {
+  return kind === "home" ? t.navHome : kind === "stats" ? t.navStats : t.navMe;
+}
+
+function TopNav({
+  view,
+  auth,
+  t,
+  onOpen,
+}: {
+  view: View;
+  auth: AuthState;
+  t: Strings;
+  onOpen: (v: View) => void;
+}) {
+  return (
+    <header className="sticky top-0 z-10 hidden border-b border-[var(--border)] bg-[var(--bg)]/90 backdrop-blur min-[900px]:block">
+      <div className="mx-auto flex h-16 w-full max-w-6xl items-center gap-8 px-8">
+        <button
+          type="button"
+          onClick={() => onOpen({ kind: "home" })}
+          className="flex items-center gap-2.5 text-[22px] font-bold tracking-wide"
+          aria-label="Tango"
+        >
+          <img src="/icon.webp" alt="" width={34} height={34} className="rounded-[9px]" />
+          Tango
+        </button>
+        <nav aria-label="Tango" className="flex items-center gap-1.5">
+          {NAV_ITEMS.map((item) => {
+            const active = view.kind === item.kind;
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.kind}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => onOpen({ kind: item.kind })}
+                className={`flex items-center gap-2 rounded-full px-4 py-2 text-[15px] font-semibold transition-colors ${
+                  active
+                    ? "bg-[var(--green-soft)] text-[var(--green)]"
+                    : "text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                <Icon size={18} aria-hidden="true" />
+                {navLabel(t, item.kind)}
+              </button>
+            );
+          })}
+        </nav>
+        <div className="ml-auto">
+          <AccountButton auth={auth} t={t} onClick={() => onOpen({ kind: "me" })} />
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function BottomNav({ view, t, onOpen }: { view: View; t: Strings; onOpen: (v: View) => void }) {
+  return (
+    <nav
+      aria-label="Tango"
+      className="fixed inset-x-0 bottom-0 z-10 border-t border-[var(--border)] bg-[var(--surface)]/95 pb-safe backdrop-blur min-[900px]:hidden"
+    >
+      <div className="mx-auto grid max-w-xl grid-cols-3 px-4">
+        {NAV_ITEMS.map((item) => {
+          const active = view.kind === item.kind;
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.kind}
+              type="button"
+              aria-current={active ? "page" : undefined}
+              onClick={() => onOpen({ kind: item.kind })}
+              className={`flex flex-col items-center gap-0.5 py-2.5 text-xs font-semibold ${
+                active ? "text-[var(--green)]" : "text-[var(--dim)]"
+              }`}
+            >
+              <Icon size={22} aria-hidden="true" />
+              {navLabel(t, item.kind)}
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+function ToggleRow({
+  label,
+  desc,
+  checked,
+  disabled,
+  onToggle,
+}: {
+  label: string;
+  desc: string;
+  checked: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <section aria-label={label} className="mt-6 flex items-center gap-4">
+      <div className="min-w-0 flex-1">
+        <h3 className="font-medium">{label}</h3>
+        <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{desc}</p>
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        disabled={disabled}
+        onClick={onToggle}
+        className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+          checked ? "bg-[var(--green)]" : "bg-[var(--surface-2)]"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${
+            checked ? "left-[24px]" : "left-1"
+          }`}
+        />
+      </button>
+    </section>
+  );
+}
+
+const TONE_COLOURS = ["", "#d92d20", "#e8930c", "#1d9e63", "#3d5afe", "#8a8fa3"];
+
+/** Hanzi coloured per tone (HSK), or plain when the setting is off. */
+function ToneHanzi({ word, coloured }: { word: Word; coloured: boolean }) {
+  if (!coloured || word.direction !== "zh") return <>{word.headword}</>;
+  const tones = hanziTones(word.reading, word.headword);
+  if (!tones) return <>{word.headword}</>;
+  return (
+    <>
+      {[...word.headword].map((ch, i) => (
+        <span key={i} style={{ color: TONE_COLOURS[tones[i] ?? 5] }}>
+          {ch}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function greeting(t: Strings): string {
+  const hour = new Date().getHours();
+  return hour < 12 ? t.greetingMorning : hour < 18 ? t.greetingAfternoon : t.greetingEvening;
+}
+
+function dateLine(lang: UiLanguage): string {
+  return new Intl.DateTimeFormat(lang === "ja" ? "ja-JP" : "zh-CN", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  }).format(new Date());
+}
+
+function WordOfDayCard({ data, t }: { data: Overview; t: Strings }) {
+  const [shown, setShown] = useState(false);
+  const word = data.stats.wordOfDay;
+  if (!word) return null;
+  return (
+    <section
+      aria-label={t.wordOfDay}
+      className="rounded-3xl bg-[var(--surface)] px-5 py-5 shadow-[var(--panel-shadow)]"
+    >
+      <h3 className="text-sm font-semibold tracking-wide text-[var(--dim)]">{t.wordOfDay}</h3>
+      <button
+        type="button"
+        className="mt-3 flex w-full items-center gap-4 text-left"
+        aria-label={`${t.wordOfDay} ${word.headword}`}
+        onClick={() => {
+          setShown(true);
+          playWordAudio(word);
+        }}
+      >
+        <span className="jp-serif text-4xl font-semibold leading-tight">
+          <ToneHanzi word={word} coloured={data.settings.toneColours} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[15px] font-medium text-[var(--text-2)]">
+            {word.reading}
+            {word.direction === "ja" && (
+              <span className="ml-2 text-sm font-normal text-[var(--dim)]">{word.romanization}</span>
+            )}
+          </span>
+          <span className="mt-0.5 block truncate text-sm text-[var(--dim)]">
+            {shown ? word.meaning : t.tapFlip}
+          </span>
+        </span>
+        <Volume2 size={20} aria-hidden="true" className="shrink-0 text-[var(--dim)]" />
+      </button>
+    </section>
+  );
+}
+
+function StatsPreview({ data, t, onOpen }: { data: Overview; t: Strings; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      aria-label={t.statsTitle}
+      className="rounded-3xl bg-[var(--surface)] px-5 py-5 text-left shadow-[var(--panel-shadow)]"
+    >
+      <span className="flex items-center justify-between gap-3">
+        <span className="text-sm font-semibold tracking-wide text-[var(--dim)]">{t.statsTitle}</span>
+        <ChevronRight size={18} aria-hidden="true" className="text-[var(--faint)]" />
+      </span>
+      <span className="mt-4 flex items-center gap-3">
+        <span
+          className="flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-3.5 py-2 font-bold tabular-nums"
+          aria-label={t.streakAria(data.stats.streak)}
+        >
+          <FlameIcon /> {data.stats.streak}
+        </span>
+        <span className="flex items-center gap-2.5 rounded-full bg-[var(--surface-2)] py-1 pl-1 pr-4 font-bold tabular-nums">
+          <GoalRing done={data.stats.cardsToday} goal={data.stats.cardsGoal} t={t} size={36} />
+          {data.stats.cardsToday}/{data.stats.cardsGoal}
+          <span className="text-sm font-medium text-[var(--dim)]">{t.cardsUnit}</span>
+        </span>
+      </span>
+      <span className="mt-5 grid grid-cols-2 gap-3">
+        <span className="rounded-2xl bg-[var(--tile-mint)] px-4 py-3.5">
+          <span className="block text-2xl font-bold tabular-nums text-[var(--tile-mint-text)]">
+            {data.stats.totalLearned}
+          </span>
+          <span className="mt-0.5 block text-[13px] text-[var(--tile-mint-text)]">{t.wordsKnown}</span>
+        </span>
+        <span className="rounded-2xl bg-[var(--tile-lav)] px-4 py-3.5">
+          <span className="block text-2xl font-bold tabular-nums text-[var(--tile-lav-text)]">
+            {data.stats.totalMastered}
+          </span>
+          <span className="mt-0.5 block text-[13px] text-[var(--tile-lav-text)]">{t.wordsMastered}</span>
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function Heatmap({ data, t }: { data: Overview; t: Strings }) {
+  const days = data.activity;
+  // Pad the front so columns are whole Sunday-start weeks.
+  const first = days[0] ? new Date(`${days[0].day}T00:00:00`).getDay() : 0;
+  const cells: ({ day: string; reviews: number } | null)[] = [
+    ...Array.from({ length: first }, () => null),
+    ...days,
+  ];
+  const level = (reviews: number) =>
+    reviews === 0 ? 0 : reviews < 5 ? 1 : reviews < 10 ? 2 : reviews < 20 ? 3 : 4;
+  const colours = ["var(--surface-2)", "#bfe8d2", "#7fd6a8", "#35b878", "var(--green)"];
+  return (
+    <section
+      aria-label={t.heatmapTitle}
+      className="rounded-3xl bg-[var(--surface)] px-5 py-5 shadow-[var(--panel-shadow)]"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-semibold">{t.heatmapTitle}</h3>
+        <span className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+          {t.heatmapLess}
+          {colours.map((c) => (
+            <span key={c} aria-hidden="true" className="h-3 w-3 rounded-[3px]" style={{ backgroundColor: c }} />
+          ))}
+          {t.heatmapMore}
+        </span>
+      </div>
+      <div className="mt-4 overflow-x-auto pb-1">
+        <div
+          className="grid w-max grid-flow-col gap-[3px]"
+          style={{ gridTemplateRows: "repeat(7, 12px)" }}
+          role="img"
+          aria-label={t.heatmapTitle}
+        >
+          {cells.map((cell, i) =>
+            cell ? (
+              <span
+                key={cell.day}
+                title={t.heatmapDayAria(cell.day, cell.reviews)}
+                className="h-3 w-3 rounded-[3px]"
+                style={{ backgroundColor: colours[level(cell.reviews)] }}
+              />
+            ) : (
+              <span key={`pad-${i}`} className="h-3 w-3" />
+            ),
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function StatsView({ data, t, lang }: { data: Overview; today: string; t: Strings; lang: UiLanguage }) {
+  const studyDays = data.activity.filter((d) => d.reviews > 0).length;
+  const totalReviews = data.activity.reduce((sum, d) => sum + d.reviews, 0);
+  return (
+    <main className="mx-auto w-full max-w-xl px-5 pb-28 pt-safe min-[900px]:max-w-6xl min-[900px]:px-8 min-[900px]:pb-12">
+      <div className="flex flex-wrap items-end justify-between gap-4 pt-4 min-[900px]:pt-8">
+        <div>
+          <p className="text-[15px] font-medium text-[var(--dim)]">{dateLine(lang)}</p>
+          <h1 className="mt-1 text-[34px] font-bold leading-tight tracking-wide min-[900px]:text-[42px]">
+            {greeting(t)}
+          </h1>
+        </div>
+        <div className="flex items-center gap-2.5 pb-1">
+          <span
+            className="flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-4 py-2.5 font-bold tabular-nums shadow-[var(--panel-shadow)]"
+            aria-label={t.streakAria(data.stats.streak)}
+          >
+            <FlameIcon /> {data.stats.streak}
+          </span>
+          <span className="flex items-center gap-2.5 rounded-full bg-[var(--surface)] py-1.5 pl-1.5 pr-4 font-bold tabular-nums shadow-[var(--panel-shadow)]">
+            <GoalRing done={data.stats.cardsToday} goal={data.stats.cardsGoal} t={t} />
+            {data.stats.cardsToday}/{data.stats.cardsGoal}
+            <span className="text-sm font-medium text-[var(--dim)]">{t.cardsUnit}</span>
+          </span>
+        </div>
+      </div>
+
+      <div className="mt-6 grid gap-4 min-[900px]:grid-cols-2">
+        <section
+          aria-label={t.statsTitle}
+          className="rounded-3xl bg-[var(--surface)] px-5 py-5 shadow-[var(--panel-shadow)]"
+        >
+          <h2 className="font-semibold">{t.statsTitle}</h2>
+          <dl className="mt-4 grid grid-cols-2 gap-3">
+            {[
+              { value: data.stats.totalLearned, label: t.wordsKnown },
+              { value: data.stats.totalMastered, label: t.wordsMastered },
+              { value: `${data.learnedCount}/${data.total}`, label: `${t.currentBookWords} · ${bookTitle(t, data.settings.currentBook)}` },
+              { value: data.masteredCount, label: `${t.wordsMastered} · ${bookTitle(t, data.settings.currentBook)}` },
+              { value: totalReviews, label: t.totalReviews },
+              { value: studyDays, label: t.studyDaysTotal },
+            ].map((item) => (
+              <div key={item.label} className="rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
+                <dd className="text-2xl font-bold tabular-nums">{item.value}</dd>
+                <dt className="mt-0.5 truncate text-[13px] text-[var(--dim)]">{item.label}</dt>
+              </div>
+            ))}
+          </dl>
+          <dl className="mt-5 flex items-start justify-between gap-2 px-2 text-center">
+            <div>
+              <dd className="text-[15px] font-semibold tabular-nums">
+                {data.today.newLearned}/{data.today.goal}
+              </dd>
+              <dt className="mt-0.5 text-xs text-[var(--dim)]">{t.todayNew}</dt>
+            </div>
+            <div>
+              <dd className="text-[15px] font-semibold tabular-nums">{data.today.reviews}</dd>
+              <dt className="mt-0.5 text-xs text-[var(--dim)]">{t.todayMemory}</dt>
+            </div>
+            <div>
+              <dd className="text-[15px] font-semibold tabular-nums">{formatDuration(data.today.seconds)}</dd>
+              <dt className="mt-0.5 text-xs text-[var(--dim)]">{t.todayTime}</dt>
+            </div>
+          </dl>
+        </section>
+        <WordOfDayCard data={data} t={t} />
+      </div>
+      <div className="mt-4">
+        <Heatmap data={data} t={t} />
+      </div>
+    </main>
+  );
+}
+
+function MeView({
+  data,
+  today,
+  auth,
+  t,
+  lang,
+  onThemeChange,
+  onLanguageChange,
+}: {
+  data: Overview;
+  today: string;
+  auth: AuthState;
+  t: Strings;
+  lang: UiLanguage;
+  onThemeChange: (t: Appearance | null) => void;
+  onLanguageChange: (l: UiLanguage | null) => void;
+}) {
+  const [accountOpen, setAccountOpen] = useState(false);
+  const user = auth.user;
+  const displayName = auth.profile.nickname || user?.name || t.guestName;
+  const syncText =
+    auth.status === "syncing"
+      ? t.syncing
+      : auth.status === "synced"
+        ? t.synced
+        : auth.status === "error"
+          ? t.syncFail
+          : user
+            ? ""
+            : t.guestDesc;
+  return (
+    <main className="mx-auto w-full max-w-xl px-5 pb-28 pt-safe min-[900px]:max-w-6xl min-[900px]:px-8 min-[900px]:pb-12">
+      <h1 className="pt-4 text-[30px] font-bold leading-tight tracking-wide min-[900px]:pt-8">
+        {t.profileSettings}
+      </h1>
+      <div className="mt-5 grid items-start gap-4 min-[900px]:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        <section
+          aria-label={t.account}
+          className="rounded-3xl bg-[var(--surface)] px-5 py-5 shadow-[var(--panel-shadow)]"
+        >
+          <div className="flex items-center gap-4">
+            {user ? (
+              <UserAvatar auth={auth} size={56} />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
+              >
+                <User size={26} />
+              </span>
+            )}
+            <div className="min-w-0">
+              <p className="truncate text-lg font-bold">{displayName}</p>
+              {user?.email && <p className="truncate text-sm text-[var(--dim)]">{user.email}</p>}
+              <p className="mt-0.5 text-sm text-[var(--dim)]" role="status">
+                {syncText}
+                {user?.provider === "google"
+                  ? t.providerAccount("Google")
+                  : user?.provider === "github"
+                    ? t.providerAccount("GitHub")
+                    : ""}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAccountOpen(true)}
+            className="mt-5 flex w-full items-center justify-center gap-2 rounded-full bg-[var(--green-soft)] px-4 py-3 font-semibold text-[var(--green)]"
+          >
+            {user ? `${t.nickname} · ${t.avatar}` : t.loginSync}
+          </button>
+          {user && (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-full bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)]"
+            >
+              <LogOut size={17} aria-hidden="true" />
+              {t.signOut}
+            </button>
+          )}
+        </section>
+        <section
+          aria-label={t.settings}
+          className="rounded-3xl bg-[var(--surface)] px-5 py-2 pb-5 shadow-[var(--panel-shadow)]"
+        >
+          <SettingsPanel
+            data={data}
+            today={today}
+            t={t}
+            lang={lang}
+            embedded
+            onClose={() => {}}
+            onThemeChange={onThemeChange}
+            onLanguageChange={onLanguageChange}
+          />
+        </section>
+      </div>
+      {accountOpen && <AccountSheet auth={auth} t={t} onClose={() => setAccountOpen(false)} />}
+    </main>
+  );
+}
+
 
 function deckFor(data: Overview, partition: PartitionKey): Word[] {
   const now = Date.now();
@@ -2283,7 +2865,7 @@ function SpellingView({
   return (
     <div className="relative bg-[var(--bg)] text-[var(--text)]">
       <OneScreen>
-        <header className="px-5 pb-1 pt-safe">
+        <header className="px-5 pb-1 pt-safe min-[900px]:mx-auto min-[900px]:w-full min-[900px]:max-w-[760px]">
           <div className="relative flex items-center justify-between pt-2">
             <button
               type="button"
@@ -3427,7 +4009,7 @@ function DeckView({
                   </div>
                 </section>
               ) : (
-                <div className="h-full px-5 py-4">
+                <div className="h-full px-5 py-4 min-[900px]:mx-auto min-[900px]:w-full min-[900px]:max-w-[760px]">
                   <div
                     className={`study-card relative h-full ${revealed ? "flipped" : ""} ${flipping ? "flipping" : ""}`}
                     style={{
@@ -3487,7 +4069,11 @@ function DeckView({
                                       : 72,
                             }}
                           >
-                            {frontPrimary}
+                            {direction === "zh" && showFrontMain ? (
+                              <ToneHanzi word={current} coloured={data.settings.toneColours} />
+                            ) : (
+                              frontPrimary
+                            )}
                           </p>
                           {frontSecondary && (
                             <p className="mt-5 text-xl text-[var(--dim)]">{frontSecondary}</p>
@@ -3538,7 +4124,7 @@ function DeckView({
                               fontSize: current.headword.length > 5 ? 30 : current.headword.length > 4 ? 34 : current.headword.length > 3 ? 40 : 46,
                             }}
                           >
-                            {current.headword}
+                            <ToneHanzi word={current} coloured={data.settings.toneColours} />
                           </p>
                           {/* Pronunciation gets its own line — kana and
                               romaji, a touch smaller than the kanji — and
@@ -3610,7 +4196,7 @@ function DeckView({
             </OneScreen.Fill>
 
             {started && !finished && current && revealed && (
-              <footer className="px-5 pb-safe">
+              <footer className="px-5 pb-safe min-[900px]:mx-auto min-[900px]:w-full min-[900px]:max-w-[760px]">
                 {/* Generous space below the hints so the grading bar
                     never sits cramped against the bottom edge. */}
                 <div className="pb-7 pt-1">
