@@ -79,6 +79,50 @@ export interface Word {
   fuzzyCount: number;
 }
 
+/**
+ * Which elements the study card FRONT shows, per learning direction.
+ * The flipped back always shows everything. `pronunciation` is the
+ * speaker button on the front; auto-play after flipping is unchanged.
+ * At least one text element per direction always stays on (enforced
+ * in normalizeCardFront and in the settings UI).
+ */
+export interface CardFrontDisplay {
+  ja: { kana: boolean; romaji: boolean; pronunciation: boolean };
+  zh: { hanzi: boolean; pinyin: boolean; pronunciation: boolean };
+}
+
+export const defaultCardFront = (): CardFrontDisplay => ({
+  ja: { kana: true, romaji: true, pronunciation: true },
+  zh: { hanzi: true, pinyin: true, pronunciation: true },
+});
+
+/** Coerce untrusted card-front settings; defaults all-on. */
+export function normalizeCardFront(raw: unknown): CardFrontDisplay {
+  const out = defaultCardFront();
+  if (!raw || typeof raw !== "object") return out;
+  const parsed = raw as Partial<Record<keyof CardFrontDisplay, unknown>>;
+  const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
+  if (parsed.ja && typeof parsed.ja === "object") {
+    const ja = parsed.ja as Partial<CardFrontDisplay["ja"]>;
+    out.ja = {
+      kana: bool(ja.kana, true),
+      romaji: bool(ja.romaji, true),
+      pronunciation: bool(ja.pronunciation, true),
+    };
+    if (!out.ja.kana && !out.ja.romaji) out.ja.kana = true;
+  }
+  if (parsed.zh && typeof parsed.zh === "object") {
+    const zh = parsed.zh as Partial<CardFrontDisplay["zh"]>;
+    out.zh = {
+      hanzi: bool(zh.hanzi, true),
+      pinyin: bool(zh.pinyin, true),
+      pronunciation: bool(zh.pronunciation, true),
+    };
+    if (!out.zh.hanzi && !out.zh.pinyin) out.zh.hanzi = true;
+  }
+  return out;
+}
+
 export interface Settings {
   dailyGoal: number;
   countdownSeconds: number;
@@ -86,6 +130,8 @@ export interface Settings {
   currentBook: Book;
   /** UI language; synced with the rest of the store. */
   language: UiLanguage;
+  /** Card-front display choices; synced with the rest of the store. */
+  cardFront: CardFrontDisplay;
 }
 
 export interface Overview {
@@ -147,7 +193,14 @@ const DAY_MS = 86_400_000;
 const KNOWN_INTERVAL_DAYS = [3, 7, 14, 30];
 
 export const emptyStore = (): Store => ({
-  settings: { dailyGoal: 20, countdownSeconds: 5, appearance: "light", currentBook: "N3", language: "zh" },
+  settings: {
+    dailyGoal: 20,
+    countdownSeconds: 5,
+    appearance: "light",
+    currentBook: "N3",
+    language: "zh",
+    cardFront: defaultCardFront(),
+  },
   progress: {},
   studyDays: {},
 });
@@ -186,6 +239,7 @@ export function normalizeStore(raw: unknown): Store | null {
   if (!BOOKS.includes(mergedSettings.currentBook)) mergedSettings.currentBook = "N3";
   if (mergedSettings.language !== "ja" && mergedSettings.language !== "zh")
     mergedSettings.language = "zh";
+  mergedSettings.cardFront = normalizeCardFront(parsed.settings.cardFront);
   return {
     settings: mergedSettings,
     ...(Object.keys(profile).length ? { profile } : {}),
@@ -633,6 +687,7 @@ async function updateSettings(args: {
   countdownSeconds: number;
   appearance: "light" | "dark";
   language?: UiLanguage;
+  cardFront?: CardFrontDisplay;
 }): Promise<{ settings: Settings }> {
   const store = loadStore();
   store.settings = {
@@ -641,6 +696,7 @@ async function updateSettings(args: {
     countdownSeconds: args.countdownSeconds,
     appearance: args.appearance,
     language: args.language ?? store.settings.language ?? "zh",
+    cardFront: normalizeCardFront(args.cardFront ?? store.settings.cardFront),
   };
   trimPendingToGoal(store, args.today, args.dailyGoal, store.settings.currentBook);
   await topUpNewWords(store, args.today, store.settings.currentBook);

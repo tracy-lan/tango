@@ -21,7 +21,14 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { api, bookDirection, type ApiResponse, type Book } from "./api";
+import {
+  api,
+  bookDirection,
+  normalizeCardFront,
+  type ApiResponse,
+  type Book,
+  type CardFrontDisplay,
+} from "./api";
 import { STRINGS, type Direction, type Strings, type UiLanguage } from "./i18n";
 import { cmnSyllableUrls, cmnWordUrls } from "./cmnAudio";
 import {
@@ -1423,6 +1430,9 @@ function SettingsPanel({
   );
   const [appearance, setAppearance] = useState<Appearance>(data.settings.appearance);
   const [language, setLanguage] = useState<UiLanguage>(lang);
+  const [cardFront, setCardFront] = useState<CardFrontDisplay>(() =>
+    normalizeCardFront(data.settings.cardFront),
+  );
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const save = useMutation({
@@ -1431,6 +1441,7 @@ function SettingsPanel({
       countdownSeconds: CountdownSeconds;
       appearance: Appearance;
       language: UiLanguage;
+      cardFront: CardFrontDisplay;
     }) =>
       api.updateSettings({
         today,
@@ -1438,6 +1449,7 @@ function SettingsPanel({
         countdownSeconds: next.countdownSeconds,
         appearance: next.appearance,
         language: next.language,
+        cardFront: next.cardFront,
       }),
     onSuccess: () => setSaveError(null),
     onError: () => {
@@ -1446,6 +1458,7 @@ function SettingsPanel({
       setCountdownSeconds(data.settings.countdownSeconds as CountdownSeconds);
       setAppearance(data.settings.appearance);
       setLanguage(data.settings.language);
+      setCardFront(normalizeCardFront(data.settings.cardFront));
       onThemeChange(null);
       onLanguageChange(null);
     },
@@ -1455,25 +1468,62 @@ function SettingsPanel({
   const chooseGoal = (goal: DailyGoal) => {
     if (goal === dailyGoal || save.isPending) return;
     setDailyGoal(goal);
-    save.mutate({ dailyGoal: goal, countdownSeconds, appearance, language });
+    save.mutate({ dailyGoal: goal, countdownSeconds, appearance, language, cardFront });
   };
   const chooseCountdown = (seconds: CountdownSeconds) => {
     if (seconds === countdownSeconds || save.isPending) return;
     setCountdownSeconds(seconds);
-    save.mutate({ dailyGoal, countdownSeconds: seconds, appearance, language });
+    save.mutate({ dailyGoal, countdownSeconds: seconds, appearance, language, cardFront });
   };
   const chooseAppearance = (next: Appearance) => {
     if (next === appearance || save.isPending) return;
     setAppearance(next);
     onThemeChange(next);
-    save.mutate({ dailyGoal, countdownSeconds, appearance: next, language });
+    save.mutate({ dailyGoal, countdownSeconds, appearance: next, language, cardFront });
   };
   const chooseLanguage = (next: UiLanguage) => {
     if (next === language || save.isPending) return;
     setLanguage(next);
     onLanguageChange(next);
-    save.mutate({ dailyGoal, countdownSeconds, appearance, language: next });
+    save.mutate({ dailyGoal, countdownSeconds, appearance, language: next, cardFront });
   };
+  // Card-front checkboxes. The last remaining text element in a
+  // direction cannot be unchecked (its checkbox is disabled), so the
+  // front always shows something to recall from.
+  const toggleCardFront = (
+    dir: keyof CardFrontDisplay,
+    key: "kana" | "romaji" | "hanzi" | "pinyin" | "pronunciation",
+  ) => {
+    if (save.isPending) return;
+    const next = normalizeCardFront({
+      ...cardFront,
+      [dir]: { ...cardFront[dir], [key]: !cardFront[dir][key as keyof (typeof cardFront)[typeof dir]] },
+    });
+    setCardFront(next);
+    save.mutate({ dailyGoal, countdownSeconds, appearance, language, cardFront: next });
+  };
+
+  const checkboxRow = (
+    label: string,
+    checked: boolean,
+    disabled: boolean,
+    onToggle: () => void,
+  ) => (
+    <label
+      className={`flex cursor-pointer items-center gap-2.5 rounded-full px-3.5 py-2 text-sm font-medium transition-colors ${
+        checked ? "bg-[var(--surface-2)] text-[var(--text)]" : "bg-[var(--surface-2)] text-[var(--dim)]"
+      } ${disabled ? "cursor-not-allowed opacity-50" : ""}`}
+    >
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled || save.isPending}
+        onChange={onToggle}
+        className="h-4 w-4 shrink-0 accent-[var(--accent)]"
+      />
+      {label}
+    </label>
+  );
 
   const optionClass = (selected: boolean) =>
     `rounded-full px-3.5 py-2 text-sm font-medium tabular-nums transition-colors disabled:opacity-50 ${
@@ -1489,7 +1539,7 @@ function SettingsPanel({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
+        className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -1578,7 +1628,7 @@ function SettingsPanel({
           </div>
         </section>
 
-        <section aria-label={t.countdown} className="mt-6 pb-4">
+        <section aria-label={t.countdown} className="mt-6">
           <h3 className="font-medium">{t.countdown}</h3>
           <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">
             {t.countdownDesc}
@@ -1603,6 +1653,38 @@ function SettingsPanel({
               {saveError}
             </p>
           )}
+        </section>
+
+        <section aria-label={t.cardFrontJa} className="mt-6">
+          <h3 className="font-medium">{t.cardFrontJa}</h3>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{t.cardFrontJaDesc}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {checkboxRow(t.showKana, cardFront.ja.kana, cardFront.ja.kana && !cardFront.ja.romaji, () =>
+              toggleCardFront("ja", "kana"),
+            )}
+            {checkboxRow(t.showPronunciation, cardFront.ja.pronunciation, false, () =>
+              toggleCardFront("ja", "pronunciation"),
+            )}
+            {checkboxRow(t.showRomaji, cardFront.ja.romaji, cardFront.ja.romaji && !cardFront.ja.kana, () =>
+              toggleCardFront("ja", "romaji"),
+            )}
+          </div>
+        </section>
+
+        <section aria-label={t.cardFrontZh} className="mt-6 pb-4">
+          <h3 className="font-medium">{t.cardFrontZh}</h3>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{t.cardFrontZhDesc}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {checkboxRow(t.showPronunciation, cardFront.zh.pronunciation, false, () =>
+              toggleCardFront("zh", "pronunciation"),
+            )}
+            {checkboxRow(t.showHanzi, cardFront.zh.hanzi, cardFront.zh.hanzi && !cardFront.zh.pinyin, () =>
+              toggleCardFront("zh", "hanzi"),
+            )}
+            {checkboxRow(t.showPinyin, cardFront.zh.pinyin, cardFront.zh.pinyin && !cardFront.zh.hanzi, () =>
+              toggleCardFront("zh", "pinyin"),
+            )}
+          </div>
         </section>
       </div>
     </div>
@@ -2654,6 +2736,7 @@ function CardTopRow({
   shuffleDisabled,
   onShuffle,
   onSpeak,
+  showSpeaker = true,
 }: {
   chipLabel: string;
   kana: string;
@@ -2662,6 +2745,8 @@ function CardTopRow({
   shuffleDisabled: boolean;
   onShuffle: () => void;
   onSpeak: () => void;
+  /** Card-front display setting; the back always shows the speaker. */
+  showSpeaker?: boolean;
 }) {
   return (
     <div className="absolute inset-x-0 top-0 flex items-start justify-between px-5 pt-5">
@@ -2680,20 +2765,25 @@ function CardTopRow({
       <span className="mt-1 rounded-full bg-[var(--chip)] px-3.5 py-1 text-sm font-medium text-[var(--text-2)]">
         {chipLabel}
       </span>
-      <button
-        type="button"
-        aria-label={t.speakAria(kana)}
-        tabIndex={active ? 0 : -1}
-        onPointerDown={(e) => e.stopPropagation()}
-        onPointerUp={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          onSpeak();
-        }}
-        className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
-      >
-        <Volume2 size={24} aria-hidden="true" />
-      </button>
+      {showSpeaker ? (
+        <button
+          type="button"
+          aria-label={t.speakAria(kana)}
+          tabIndex={active ? 0 : -1}
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSpeak();
+          }}
+          className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
+        >
+          <Volume2 size={24} aria-hidden="true" />
+        </button>
+      ) : (
+        // Spacer keeps the chip centred when the front speaker is off.
+        <span aria-hidden="true" className="h-10 w-10" />
+      )}
     </div>
   );
 }
@@ -2817,6 +2907,30 @@ function DeckView({
 
   const currentId = queue[0];
   const current = currentId != null ? allWords.get(currentId) : undefined;
+
+  // Card-front display choices for this direction (settings checkboxes).
+  // The primary text stays large and centred; when it is hidden the
+  // secondary text is promoted to the large line, and the small line
+  // only shows when both text elements are on. Back is unaffected.
+  const cardFront = normalizeCardFront(data.settings.cardFront);
+  const frontPronunciation = cardFront[direction].pronunciation;
+  const showFrontMain = direction === "zh" ? cardFront.zh.hanzi : cardFront.ja.kana;
+  const showFrontSub = direction === "zh" ? cardFront.zh.pinyin : cardFront.ja.romaji;
+  const frontPrimary = !current
+    ? ""
+    : direction === "zh"
+      ? showFrontMain
+        ? current.headword
+        : current.reading
+      : showFrontMain
+        ? current.reading
+        : current.romanization;
+  const frontSecondary =
+    current && showFrontMain && showFrontSub
+      ? direction === "zh"
+        ? current.reading
+        : current.romanization
+      : null;
 
   // Before 开始， keep the sheet's counts in sync with the latest overview
   // (e.g. after raising the daily goal in settings from the sheet).
@@ -3343,6 +3457,7 @@ function DeckView({
                           active={!revealed}
                           shuffleDisabled={queue.length < 2}
                           onShuffle={shuffle}
+                          showSpeaker={frontPronunciation}
                           onSpeak={() => {
                             autoplayedRef.current = current.id;
                             playWordAudio(current);
@@ -3354,18 +3469,20 @@ function DeckView({
                             className="jp-serif whitespace-nowrap text-center leading-tight tracking-[0.04em] text-[var(--text)]"
                             style={{
                               fontSize:
-                                (direction === "zh" ? current.headword : current.reading).length > 5
+                                frontPrimary.length > 5
                                   ? 42
-                                  : (direction === "zh" ? current.headword : current.reading).length > 4
+                                  : frontPrimary.length > 4
                                     ? 50
-                                    : (direction === "zh" ? current.headword : current.reading).length > 3
+                                    : frontPrimary.length > 3
                                       ? 60
                                       : 72,
                             }}
                           >
-                            {direction === "zh" ? current.headword : current.reading}
+                            {frontPrimary}
                           </p>
-                          <p className="mt-5 text-xl text-[var(--dim)]">{direction === "zh" ? current.reading : current.romanization}</p>
+                          {frontSecondary && (
+                            <p className="mt-5 text-xl text-[var(--dim)]">{frontSecondary}</p>
+                          )}
                         </div>
                         <div className="relative flex items-center justify-center">
                           <p className="flex items-center gap-1.5 text-sm text-[var(--faint)]">
