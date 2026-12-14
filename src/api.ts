@@ -15,12 +15,12 @@
 import type { Direction, UiLanguage } from "./i18n";
 
 export type JlptBook = "N5" | "N4" | "N3" | "N2" | "N1";
-export type HskBook = "HSK1" | "HSK2" | "HSK3";
+export type HskBook = "HSK1" | "HSK2" | "HSK3" | "HSK4" | "HSK5" | "HSK6";
 /** JLPT books teach Japanese; HSK books teach Chinese (reverse). */
 export type Book = JlptBook | HskBook;
 const BOOKS: Book[] = [
   "N5", "N4", "N3", "N2", "N1",
-  "HSK1", "HSK2", "HSK3",
+  "HSK1", "HSK2", "HSK3", "HSK4", "HSK5", "HSK6",
 ];
 export const bookDirection = (book: Book): Direction =>
   book.startsWith("HSK") ? "zh" : "ja";
@@ -32,8 +32,11 @@ const BOOK_SIZES: Record<Book, number> = {
   N2: 3214,
   N1: 4058,
   HSK1: 300,
-  HSK2: 200,
-  HSK3: 500,
+  HSK2: 204,
+  HSK3: 507,
+  HSK4: 1015,
+  HSK5: 1631,
+  HSK6: 1809,
 };
 // Word ids are the 1-based position within their book (shown as No.<id>
 // in the UI, as in the Muse version). Progress is keyed "BOOK:id".
@@ -350,7 +353,8 @@ type Tuple = readonly [
   string | null, string | null, string | null,
 ];
 // HSK tuple: [hanzi, pinyin (tone marks), pinyin (toneless), partOfSpeech,
-// meaningJa, exampleZh, exampleJa]. See src/data/hskbooks.ts header.
+// meaningJa, exampleZh, exampleJa]. See src/data/hsk1.ts header. Example
+// fields are empty for HSK 4-6 (meaning-only entries).
 type HskTuple = readonly [string, string, string, string, string, string, string];
 
 const catalogCache = new Map<Book, Promise<readonly (Tuple | HskTuple)[]>>();
@@ -360,11 +364,16 @@ function loadCatalog(book: Book): Promise<readonly (Tuple | HskTuple)[]> {
   if (!p) {
     p = (async () => {
       if (bookDirection(book) === "zh") {
-        const m = await import("./data/hskbooks");
-        const map = {
-          HSK1: m.HSK1_WORDS, HSK2: m.HSK2_WORDS, HSK3: m.HSK3_WORDS,
+        // One lazy chunk per HSK level (src/data/hsk1.ts ... hsk6.ts).
+        const loaders: Record<HskBook, () => Promise<readonly HskTuple[]>> = {
+          HSK1: async () => (await import("./data/hsk1")).HSK1_WORDS,
+          HSK2: async () => (await import("./data/hsk2")).HSK2_WORDS,
+          HSK3: async () => (await import("./data/hsk3")).HSK3_WORDS,
+          HSK4: async () => (await import("./data/hsk4")).HSK4_WORDS,
+          HSK5: async () => (await import("./data/hsk5")).HSK5_WORDS,
+          HSK6: async () => (await import("./data/hsk6")).HSK6_WORDS,
         };
-        return map[book as HskBook] as readonly HskTuple[];
+        return loaders[book as HskBook]();
       }
       if (book === "N3") {
         const m = await import("./data/n3words");

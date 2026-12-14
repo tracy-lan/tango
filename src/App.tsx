@@ -1367,14 +1367,14 @@ function BookPicker({
           </a>{" "}
           (CC BY-NC 4.0) · HSK:{" "}
           <a
-            href="https://github.com/itsyujay/hsk3-vocabulary"
+            href="https://github.com/krmanik/HSK-3.0-words-list"
             target="_blank"
             rel="noreferrer"
             className="underline underline-offset-2"
           >
-            hsk3-vocabulary
+            HSK-3.0-words-list
           </a>{" "}
-          (CC BY 4.0) /{" "}
+          (CC BY-SA 4.0) /{" "}
           <a
             href="https://hanbi.apps.air.build/data/"
             target="_blank"
@@ -2573,6 +2573,7 @@ function SpellingView({
                             {t.youWrote}<span className="jp-serif">{input.trim()}</span>
                           </p>
                         )}
+                        {current.example && (
                         <div className="mt-5 w-full border-t border-[var(--border)] pt-4">
                           <div className="flex items-center justify-center gap-1">
                             <span className="text-xs font-medium tracking-[0.2em] text-[var(--faint)]">
@@ -2595,6 +2596,7 @@ function SpellingView({
                             {current.exampleMeaning}
                           </p>
                         </div>
+                        )}
                       </div>
                       {/* Fixed-height slot on the card back, so the
                           note never shifts the 解析 layout. */}
@@ -3568,7 +3570,8 @@ function DeckView({
                               its speaker, the sentence, then the translation
                               directly beneath — so nothing pushes the text
                               off-centre and long examples wrap centred. */}
-                          <div className="mt-5 w-full border-t border-[var(--border)] pt-4">
+                          {current.example && (
+                        <div className="mt-5 w-full border-t border-[var(--border)] pt-4">
                             <div className="flex items-center justify-center gap-1">
                               <span className="text-xs font-medium tracking-[0.2em] text-[var(--faint)]">
                                 {t.example}
@@ -3595,6 +3598,7 @@ function DeckView({
                               {current.exampleMeaning}
                             </p>
                           </div>
+                          )}
                         </div>
                           <p className="pt-3 text-center text-[11px] text-[var(--faint)]">No.{current.id}</p>
                         </div>
