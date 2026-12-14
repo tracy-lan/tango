@@ -701,7 +701,7 @@ function HomeView({
   return (
     <div className="bg-[var(--bg)] text-[var(--text)]">
       <div className="flex h-dvh flex-col overflow-hidden min-[900px]:h-auto min-[900px]:min-h-[calc(100dvh-65px)] min-[900px]:overflow-visible">
-        <main className="mx-auto flex h-full w-full max-w-xl flex-col px-5 pb-24 pt-safe min-[900px]:grid min-[900px]:max-w-6xl min-[900px]:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)] min-[900px]:grid-rows-[auto_1fr] min-[900px]:gap-x-6 min-[900px]:px-8 min-[900px]:pb-10">
+        <main className="mx-auto flex h-full w-full max-w-xl flex-col px-5 pb-24 pt-safe min-[900px]:max-w-[880px] min-[900px]:px-8 min-[900px]:pb-10">
           <div className="flex items-center justify-between pt-3 min-[900px]:hidden">
             <h1 className="text-[22px] font-semibold tracking-wide">Tango</h1>
             <div className="flex items-center gap-2">
@@ -719,7 +719,7 @@ function HomeView({
 
           <section
             aria-label={t.bookStatsAria}
-            className="mt-4 rounded-3xl bg-[var(--surface)] px-4 py-4 shadow-[var(--panel-shadow)] min-[900px]:col-start-1 min-[900px]:mt-6 min-[900px]:px-6 min-[900px]:py-6"
+            className="mt-4 rounded-3xl bg-[var(--surface)] px-4 py-4 shadow-[var(--panel-shadow)] min-[900px]:mt-6 min-[900px]:px-6 min-[900px]:py-6"
           >
             <div className="flex gap-4">
               {/* Book cover for the vocabulary book currently being studied. */}
@@ -792,7 +792,7 @@ function HomeView({
           </section>
 
           <div className="min-h-0 flex-1 overflow-hidden min-[900px]:overflow-visible">
-            <section aria-label={t.startSectionAria} className="flex h-full flex-col gap-3 py-4 min-[900px]:col-start-1">
+            <section aria-label={t.startSectionAria} className="flex h-full flex-col gap-3 py-4">
               {/* The one obvious place to press to begin: 开始背词 —
                   white like the rest, standing out by its blue play
                   icon and larger title rather than sheer size. It sits
@@ -922,10 +922,6 @@ function HomeView({
               </div>
             </section>
           </div>
-          <aside className="hidden min-[900px]:col-start-2 min-[900px]:row-span-2 min-[900px]:row-start-1 min-[900px]:mt-6 min-[900px]:flex min-[900px]:flex-col min-[900px]:gap-4">
-            <StatsPreview data={data} t={t} onOpen={() => onOpen({ kind: "stats" })} />
-            <WordOfDayCard data={data} t={t} />
-          </aside>
         </main>
       </div>
       {bookPickerOpen && (
@@ -2008,48 +2004,6 @@ function WordOfDayCard({ data, t }: { data: Overview; t: Strings }) {
   );
 }
 
-function StatsPreview({ data, t, onOpen }: { data: Overview; t: Strings; onOpen: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={t.statsTitle}
-      className="rounded-3xl bg-[var(--surface)] px-5 py-5 text-left shadow-[var(--panel-shadow)]"
-    >
-      <span className="flex items-center justify-between gap-3">
-        <span className="text-sm font-semibold tracking-wide text-[var(--dim)]">{t.statsTitle}</span>
-        <ChevronRight size={18} aria-hidden="true" className="text-[var(--faint)]" />
-      </span>
-      <span className="mt-4 flex items-center gap-3">
-        <span
-          className="flex items-center gap-1.5 rounded-full bg-[var(--surface-2)] px-3.5 py-2 font-bold tabular-nums"
-          aria-label={t.streakAria(data.stats.streak)}
-        >
-          <FlameIcon /> {data.stats.streak}
-        </span>
-        <span className="flex items-center gap-2.5 rounded-full bg-[var(--surface-2)] py-1 pl-1 pr-4 font-bold tabular-nums">
-          <GoalRing done={data.stats.cardsToday} goal={data.stats.cardsGoal} t={t} size={36} />
-          {data.stats.cardsToday}/{data.stats.cardsGoal}
-          <span className="text-sm font-medium text-[var(--dim)]">{t.cardsUnit}</span>
-        </span>
-      </span>
-      <span className="mt-5 grid grid-cols-2 gap-3">
-        <span className="rounded-2xl bg-[var(--tile-mint)] px-4 py-3.5">
-          <span className="block text-2xl font-bold tabular-nums text-[var(--tile-mint-text)]">
-            {data.stats.totalLearned}
-          </span>
-          <span className="mt-0.5 block text-[13px] text-[var(--tile-mint-text)]">{t.wordsKnown}</span>
-        </span>
-        <span className="rounded-2xl bg-[var(--tile-lav)] px-4 py-3.5">
-          <span className="block text-2xl font-bold tabular-nums text-[var(--tile-lav-text)]">
-            {data.stats.totalMastered}
-          </span>
-          <span className="mt-0.5 block text-[13px] text-[var(--tile-lav-text)]">{t.wordsMastered}</span>
-        </span>
-      </span>
-    </button>
-  );
-}
 
 function Heatmap({ data, t }: { data: Overview; t: Strings }) {
   const days = data.activity;
