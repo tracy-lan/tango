@@ -13,9 +13,11 @@ Two learning directions, with a 中文 / 日本語 UI language setting
   original pronunciation recordings streamed lazily from the source
   deck's CDN.
 - **Learn Chinese** (for Japanese speakers, reverse direction):
-  HSK 1–3 books (300 / 200 / 500 words, HSK 3.0 syllabus), card front
-  hanzi + pinyin, back Japanese meaning, Chinese example with Japanese
-  translation, pronunciation via zh-CN text-to-speech. Spelling
+  New HSK 1–6 books (300 / 204 / 507 / 1,015 / 1,631 / 1,809 entries,
+  HSK 3.0 2025 syllabus, sense entries included), card front
+  hanzi + pinyin, back Japanese meaning (HSK 1–3 also a Chinese
+  example with Japanese translation; HSK 4–6 are meaning-only),
+  human pronunciation recordings streamed from CDN. Spelling
   practice accepts hanzi or pinyin (tone marks optional).
 
 Both directions share 开始背词 / 复习 / 拼写练习 / 已学词 / 错词本
@@ -49,27 +51,32 @@ before, and clearing site data resets that device's copy. See
   (https://github.com/5mdld/anki-jlpt-decks), CC BY-NC 4.0 —
   non-commercial use, attribution required. Audio streams from that
   repo via jsDelivr/GitHub raw at runtime; none is redistributed here.
-- HSK 1–3: base data from itsyujay/hsk3-vocabulary
-  (https://github.com/itsyujay/hsk3-vocabulary), CC BY 4.0 — HSK 3.0
-  (2025 syllabus) hanzi, pinyin, part of speech, English definition
-  and Chinese example sentence per word. Credit: "HSK 3.0 word data:
-  hsk3-vocabulary by Yujay (hanzidrill.com/open-data), CC BY 4.0."
+- New HSK 1–6: word list from krmanik/HSK-3.0-words-list
+  (https://github.com/krmanik/HSK-3.0-words-list, the submodule of
+  krmanik/Anki-xiehanzi https://github.com/krmanik/Anki-xiehanzi),
+  "New HSK (2025)" Anki xiehanzi lists — HSK 3.0 (2025 syllabus)
+  hanzi, pinyin, part of speech, with CC-CEDICT English definitions
+  as the gloss source. The word list and CC-CEDICT are CC BY-SA 4.0
+  (that repo's License.md; Anki-xiehanzi code itself is MIT/GPL-3.0).
   No complete open-licensed HSK dataset with Japanese meanings
-  exists, so the Japanese glosses and example translations in
-  `src/data/hskbooks.ts` were authored for Tango from each record's
-  English definition/example (sense-disambiguated, including
-  false-friend and particle/measure-word handling), seeded and
-  cross-checked against Hanbi Japanese meanings
-  (https://hanbi.apps.air.build/data/, CC BY-SA 4.0). The resulting
-  Japanese gloss/example data is therefore **CC BY-SA 4.0**;
-  regenerate with `scripts/build_hsk_data.py`. Not affiliated with
-  CLEC. HSK 4–6 are not included yet. Chinese pronunciation uses
-  human recordings from hugolpz/audio-cmn
-  (https://github.com/hugolpz/audio-cmn), CC BY-SA 4.0 — whole-word
-  HSK recordings by Yue Tan, single-syllable recordings by Chen
-  Wang — streamed via jsDelivr/GitHub raw at runtime (whole word
-  first, then syllable-by-syllable from pinyin, then zh-CN TTS;
-  example sentences stay TTS). None is redistributed here.
+  exists, so the Japanese glosses in `src/data/hsk{1..6}.ts` were
+  authored for Tango from the CC-CEDICT definitions
+  (sense-disambiguated by pinyin/POS, including false-friend and
+  particle/measure-word handling; HSK 1–3 glosses/examples were
+  originally seeded and cross-checked against Hanbi Japanese
+  meanings, https://hanbi.apps.air.build/data/, CC BY-SA 4.0, with
+  example sentences from itsyujay/hsk3-vocabulary, CC BY 4.0). The
+  resulting Japanese gloss/example data is therefore
+  **CC BY-SA 4.0**; regenerate with `scripts/build_hsk_data.py`
+  (HSK 1–3 keep their previous entry order/ids so saved progress
+  carries over; new sense entries are appended). Not affiliated
+  with CLEC. Chinese pronunciation uses human recordings from
+  hugolpz/audio-cmn (https://github.com/hugolpz/audio-cmn),
+  CC BY-SA 4.0 — whole-word HSK recordings by Yue Tan,
+  single-syllable recordings by Chen Wang — streamed via
+  jsDelivr/GitHub raw at runtime (whole word first, then
+  syllable-by-syllable from pinyin, then zh-CN TTS; example
+  sentences stay TTS). None is redistributed here.
 
 ## Develop
 
