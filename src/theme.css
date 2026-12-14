@@ -215,7 +215,7 @@ body {
    inner wrapper rotates around Y over .7s with
    cubic-bezier(.4,.2,.2,1) when the outer card gets .flipped; front
    and back faces hide their reverse side. Everything that belongs to
-   the card (shuffle, speaker, chip, countdown ring) lives inside a
+   the card (speaker, chip, countdown ring) lives inside a
    face, so it rotates with the card instead of floating static above
    it. Resetting to the next card's front uses .card-flip-instant so
    there is no reverse-flip flash. */

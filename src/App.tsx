@@ -17,7 +17,6 @@ import {
   NotebookPen,
   Play,
   Settings,
-  Shuffle,
   SkipForward,
   User,
   Volume2,
@@ -3260,73 +3259,53 @@ function gradeSegments(t: Strings): {
 }
 
 /*
- * Card top row, rendered inside each flipping face — the single
- * 新词/复习 · N3 频率 chip in the centre, shuffle and speaker icons in
- * the corners — so it rotates with the card instead of floating static
- * above it. Each face carries its own copy; the face turned away is
- * visibility:hidden from the flip's midpoint (see .card-face in
- * theme.css), so its chip and icons can never bleed through mirrored
- * or overlap the visible face's. Taps on the icons stop propagation
- * so they never trigger a flip or a drag; the hidden face's icons
- * leave the tab order.
+ * Card top row, rendered inside each flipping face — just the single
+ * 新词/复习 · N3 频率 chip, centred — so it rotates with the card
+ * instead of floating static above it. Each face carries its own
+ * copy; the face turned away is visibility:hidden from the flip's
+ * midpoint (see .card-face in theme.css), so its chip can never
+ * bleed through mirrored or overlap the visible face's.
  */
-function CardTopRow({
-  chipLabel,
-  kana,
-  t,
-  active,
-  shuffleDisabled,
-  onShuffle,
-  onSpeak,
-  showSpeaker = true,
-}: {
-  chipLabel: string;
-  kana: string;
-  t: Strings;
-  active: boolean;
-  shuffleDisabled: boolean;
-  onShuffle: () => void;
-  onSpeak: () => void;
-  /** Card-front display setting; the back always shows the speaker. */
-  showSpeaker?: boolean;
-}) {
+function CardTopRow({ chipLabel }: { chipLabel: string }) {
   return (
-    <div className="absolute inset-x-0 top-0 flex items-start justify-between px-5 pt-5">
-      <button
-        type="button"
-        onClick={onShuffle}
-        disabled={shuffleDisabled}
-        tabIndex={active ? 0 : -1}
-        aria-label={t.shuffleAria}
-        onPointerDown={(e) => e.stopPropagation()}
-        onPointerUp={(e) => e.stopPropagation()}
-        className="flex h-10 w-10 items-center justify-center text-[var(--dim)] disabled:opacity-30"
-      >
-        <Shuffle size={20} aria-hidden="true" />
-      </button>
+    <div className="absolute inset-x-0 top-0 flex items-start justify-center px-5 pt-5">
       <span className="mt-1 rounded-full bg-[var(--chip)] px-3.5 py-1 text-sm font-medium text-[var(--text-2)]">
         {chipLabel}
       </span>
-      {showSpeaker ? (
-        <button
-          type="button"
-          aria-label={t.speakAria(kana)}
-          tabIndex={active ? 0 : -1}
-          onPointerDown={(e) => e.stopPropagation()}
-          onPointerUp={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            onSpeak();
-          }}
-          className="flex h-10 w-10 items-center justify-center text-[var(--text-2)]"
-        >
-          <Volume2 size={24} aria-hidden="true" />
-        </button>
-      ) : (
-        // Spacer keeps the chip centred when the front speaker is off.
-        <span aria-hidden="true" className="h-10 w-10" />
-      )}
     </div>
+  );
+}
+
+/*
+ * Word speaker, sitting inline right beside the vocabulary text
+ * (front primary line / back headword) instead of in a card corner.
+ * Taps stop propagation so they never trigger a flip or a drag; the
+ * hidden face's button leaves the tab order.
+ */
+function WordSpeakerButton({
+  label,
+  active,
+  onSpeak,
+}: {
+  label: string;
+  active: boolean;
+  onSpeak: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      tabIndex={active ? 0 : -1}
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onSpeak();
+      }}
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--text-2)]"
+    >
+      <Volume2 size={26} aria-hidden="true" />
+    </button>
   );
 }
 
@@ -3589,8 +3568,8 @@ function DeckView({
 
   // A revealed change that is not an instant reset starts the flip
   // animation: hide the card shadow until it settles (0.7s, matching
-  // .card-flip), then let it fade back in. Instant resets (next card,
-  // shuffle) and reduced motion have no flip, so the shadow simply
+  // .card-flip), then let it fade back in. Instant resets (next card)
+  // and reduced motion have no flip, so the shadow simply
   // stays. Grading mid-flip lands here via the instant reset, which
   // also clears any pending flip window.
   useEffect(() => {
@@ -3685,33 +3664,6 @@ function DeckView({
     },
     [currentId, pressedGrade, doGrade],
   );
-
-  const shuffle = useCallback(() => {
-    if (busyRef.current || pressedGrade != null) return;
-    setQueue((q) => {
-      if (q.length < 2) return q;
-      const shuffled = [...q];
-      for (let i = shuffled.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const a = shuffled[i];
-        const b = shuffled[j];
-        if (a != null && b != null) {
-          shuffled[i] = b;
-          shuffled[j] = a;
-        }
-      }
-      // Make sure the visible card actually changes.
-      if (shuffled[0] === q[0]) {
-        const first = shuffled[0];
-        const second = shuffled[1];
-        if (first != null && second != null) {
-          shuffled[0] = second;
-          shuffled[1] = first;
-        }
-      }
-      return shuffled;
-    });
-  }, [pressedGrade]);
 
   const dragGrade: Grade | null = dragX == null || Math.abs(dragX) < 36 ? null : dragX > 0 ? "known" : "unknown";
   const litGrade = pressedGrade ?? dragGrade;
@@ -3992,21 +3944,10 @@ function DeckView({
                         aria-hidden={revealed}
                         className={`card-face card-face-front absolute inset-0 rounded-[32px] bg-[var(--surface)] ${revealed ? "card-face-off pointer-events-none" : ""}`}
                       >
-                        <CardTopRow
-                          chipLabel={chipLabel}
-                          kana={current.reading}
-                          t={t}
-                          active={!revealed}
-                          shuffleDisabled={queue.length < 2}
-                          onShuffle={shuffle}
-                          showSpeaker={frontPronunciation}
-                          onSpeak={() => {
-                            autoplayedRef.current = current.id;
-                            playWordAudio(current);
-                          }}
-                        />
+                        <CardTopRow chipLabel={chipLabel} />
                         <div className="flex h-full flex-col px-6 pb-6 pt-16">
                         <div className="flex flex-1 flex-col items-center justify-center pt-10">
+                          <div className="flex max-w-full items-center justify-center gap-2">
                           <p
                             className="jp-serif whitespace-nowrap text-center leading-tight tracking-[0.04em] text-[var(--text)]"
                             style={{
@@ -4026,6 +3967,17 @@ function DeckView({
                               frontPrimary
                             )}
                           </p>
+                          {frontPronunciation && (
+                            <WordSpeakerButton
+                              label={t.speakAria(current.reading)}
+                              active={!revealed}
+                              onSpeak={() => {
+                                autoplayedRef.current = current.id;
+                                playWordAudio(current);
+                              }}
+                            />
+                          )}
+                          </div>
                           {frontSecondary && (
                             <p className="mt-5 text-xl text-[var(--dim)]">{frontSecondary}</p>
                           )}
@@ -4052,31 +4004,30 @@ function DeckView({
                         aria-hidden={!revealed}
                         className={`card-face card-face-back absolute inset-0 rounded-[32px] bg-[var(--surface)] ${revealed ? "" : "card-face-off pointer-events-none"}`}
                       >
-                        <CardTopRow
-                          chipLabel={chipLabel}
-                          kana={current.reading}
-                          t={t}
-                          active={revealed}
-                          shuffleDisabled={queue.length < 2}
-                          onShuffle={shuffle}
-                          onSpeak={() => {
-                            autoplayedRef.current = current.id;
-                            playWordAudio(current);
-                          }}
-                        />
+                        <CardTopRow chipLabel={chipLabel} />
                         {/* Explanation at reading size, not display size,
                             with room around it; very long entries scroll
                             inside the card instead of cramming it. */}
                         <div className="flex h-full flex-col overflow-y-auto px-7 pb-6 pt-14">
                         <div className="mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center py-2 text-center">
-                          <p
-                            className="jp-serif whitespace-nowrap leading-tight text-[var(--text)]"
-                            style={{
-                              fontSize: current.headword.length > 5 ? 30 : current.headword.length > 4 ? 34 : current.headword.length > 3 ? 40 : 46,
-                            }}
-                          >
-                            <ToneHanzi word={current} coloured={data.settings.toneColours} />
-                          </p>
+                          <div className="flex max-w-full items-center justify-center gap-1.5">
+                            <p
+                              className="jp-serif whitespace-nowrap leading-tight text-[var(--text)]"
+                              style={{
+                                fontSize: current.headword.length > 5 ? 30 : current.headword.length > 4 ? 34 : current.headword.length > 3 ? 40 : 46,
+                              }}
+                            >
+                              <ToneHanzi word={current} coloured={data.settings.toneColours} />
+                            </p>
+                            <WordSpeakerButton
+                              label={t.speakAria(current.reading)}
+                              active={revealed}
+                              onSpeak={() => {
+                                autoplayedRef.current = current.id;
+                                playWordAudio(current);
+                              }}
+                            />
+                          </div>
                           {/* Pronunciation gets its own line — kana and
                               romaji, a touch smaller than the kanji — and
                               the pitch accent / part of speech （音调 and
