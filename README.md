@@ -23,7 +23,10 @@ Two learning directions, with a 中文 / 日本語 UI language setting
 Both directions share 开始背词 / 复习 / 拼写练习 / 已学词 / 错词本
 （学習スタート / 復習 / スペリング練習 / 学習済み単語 / 苦手単語帳）,
 memory-curve grading, daily genuinely-new-word goal, per-book
-progress, settings (language / goal / countdown / light-dark /
+three pages （首页 / 统计 / 我的： desktop top nav, mobile bottom tabs;
+stats with greeting, streak, daily cards ring, word of the day and a
+learning heatmap; profile + settings), progress, settings (language /
+new-words + cards goals / countdown / light-dark / sounds / tone colours /
 card-front display checkboxes for the current book's direction only
 — kana/romaji/speaker for Japanese, hanzi/pinyin/speaker for
 Chinese, both persisted; card back always
