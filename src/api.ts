@@ -1,0 +1,480 @@
+// Standalone local implementation of the Tango action API.
+//
+// In the Muse version these were server actions (defineAction + ctx.db
+// over SQLite). Here the exact same operations run in the browser:
+// the word catalogs are bundled (lazily, per book) and all user state
+// — progress, settings, study days — persists in localStorage.
+// Progress is therefore per-browser/per-device and does not sync.
+//
+// Scheduling/quota semantics are ported 1:1 from server/src/actions.ts.
+
+export type Book = "N5" | "N4" | "N3" | "N2" | "N1";
+const BOOKS: Book[] = ["N5", "N4", "N3", "N2", "N1"];
+const BOOK_SIZES: Record<Book, number> = {
+  N5: 807,
+  N4: 757,
+  N3: 1818,
+  N2: 3214,
+  N1: 4058,
+};
+// Word ids are the 1-based position within their book (shown as No.<id>
+// in the UI, as in the Muse version). Progress is keyed "BOOK:id".
+
+type State = "queued" | "new" | "learning" | "review" | "mastered";
+type Grade = "unknown" | "fuzzy" | "known" | "mastered";
+
+export interface Word {
+  id: number;
+  book: Book;
+  kanji: string;
+  kana: string;
+  romaji: string;
+  accent: string | null;
+  pos: string;
+  meaningZh: string;
+  exampleJa: string;
+  exampleZh: string;
+  freq: string | null;
+  audioFile: string | null;
+  exampleAudioFile: string | null;
+  state: State;
+  stage: number;
+  dueAt: string | null;
+  knownCount: number;
+  unknownCount: number;
+  fuzzyCount: number;
+}
+
+export interface Settings {
+  dailyGoal: number;
+  countdownSeconds: number;
+  appearance: "light" | "dark";
+  currentBook: Book;
+}
+
+export interface Overview {
+  settings: Settings;
+  books: { book: Book; total: number; learned: number; mastered: number }[];
+  total: number;
+  remaining: number;
+  queuedCount: number;
+  learnedCount: number;
+  masteredCount: number;
+  progressPct: number;
+  partitions: Record<"new" | "learning" | "review" | "mastered", Word[]>;
+  today: {
+    day: string;
+    seconds: number;
+    reviews: number;
+    wordsSeen: number;
+    goal: number;
+    newLearned: number;
+    skippedKnown: number;
+  };
+  activity: { day: string; reviews: number }[];
+}
+
+interface Progress {
+  book: Book;
+  state: State;
+  stage: number;
+  dueAt: string | null;
+  lastReviewedAt: string | null;
+  knownCount: number;
+  unknownCount: number;
+  fuzzyCount: number;
+  unlockedDay: string | null;
+  quotaDay: string | null;
+  skippedDay: string | null;
+}
+
+interface Store {
+  settings: Settings;
+  progress: Record<string, Progress>;
+  studyDays: Record<string, { seconds: number; reviews: number; wordsSeen: number }>;
+}
+
+const STORE_KEY = "tango-standalone-v1";
+const DAY_MS = 86_400_000;
+const KNOWN_INTERVAL_DAYS = [3, 7, 14, 30];
+
+const defaultStore = (): Store => ({
+  settings: { dailyGoal: 20, countdownSeconds: 5, appearance: "light", currentBook: "N3" },
+  progress: {},
+  studyDays: {},
+});
+
+function loadStore(): Store {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return defaultStore();
+    const parsed = JSON.parse(raw) as Partial<Store>;
+    return {
+      settings: { ...defaultStore().settings, ...parsed.settings },
+      progress: parsed.progress ?? {},
+      studyDays: parsed.studyDays ?? {},
+    };
+  } catch {
+    return defaultStore();
+  }
+}
+
+function saveStore(store: Store) {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(store));
+  } catch {
+    // Storage full/blocked: keep the session usable in memory.
+  }
+}
+
+// --- Catalog loading (lazy per book, code-split by the bundler) ---
+
+type Tuple = readonly [
+  string, string, string, string | null, string, string, string, string,
+  string | null, string | null, string | null,
+];
+
+const catalogCache = new Map<Book, Promise<readonly Tuple[]>>();
+
+function loadCatalog(book: Book): Promise<readonly Tuple[]> {
+  let p = catalogCache.get(book);
+  if (!p) {
+    p = (async () => {
+      if (book === "N3") {
+        const m = await import("./data/n3words");
+        return m.N3_WORDS as readonly Tuple[];
+      }
+      const m = await import("./data/jlptbooks");
+      const map = { N5: m.N5_WORDS, N4: m.N4_WORDS, N2: m.N2_WORDS, N1: m.N1_WORDS };
+      return map[book] as readonly Tuple[];
+    })();
+    catalogCache.set(book, p);
+  }
+  return p;
+}
+
+function toWord(book: Book, index: number, t: Tuple, p?: Progress): Word {
+  return {
+    id: index + 1,
+    book,
+    kanji: t[0],
+    kana: t[1],
+    romaji: t[2],
+    accent: t[3],
+    pos: t[4],
+    meaningZh: t[5],
+    exampleJa: t[6],
+    exampleZh: t[7],
+    freq: t[8],
+    audioFile: t[9],
+    exampleAudioFile: t[10],
+    state: p?.state ?? "queued",
+    stage: p?.stage ?? 0,
+    dueAt: p?.dueAt ?? null,
+    knownCount: p?.knownCount ?? 0,
+    unknownCount: p?.unknownCount ?? 0,
+    fuzzyCount: p?.fuzzyCount ?? 0,
+  };
+}
+
+const progressKey = (book: Book, wordId: number) => `${book}:${wordId}`;
+
+function countedToday(store: Store, today: string, book: Book) {
+  let newLearned = 0;
+  let skippedKnown = 0;
+  for (const p of Object.values(store.progress)) {
+    if (p.book !== book) continue;
+    if (p.quotaDay === today) newLearned += 1;
+    if (p.skippedDay === today) skippedKnown += 1;
+  }
+  return { newLearned, skippedKnown };
+}
+
+async function topUpNewWords(store: Store, today: string, book: Book): Promise<Word[]> {
+  const { newLearned } = countedToday(store, today, book);
+  let pending = 0;
+  for (const p of Object.values(store.progress)) {
+    if (p.book === book && p.state === "new") pending += 1;
+  }
+  const need = store.settings.dailyGoal - newLearned - pending;
+  if (need <= 0) return [];
+  const catalog = await loadCatalog(book);
+  const unlocked: Word[] = [];
+  for (let i = 0; i < catalog.length && unlocked.length < need; i++) {
+    const id = i + 1;
+    const existing = store.progress[progressKey(book, id)];
+    if (existing && existing.state !== "queued") continue;
+    const p: Progress = existing ?? {
+      book,
+      state: "queued",
+      stage: 0,
+      dueAt: null,
+      lastReviewedAt: null,
+      knownCount: 0,
+      unknownCount: 0,
+      fuzzyCount: 0,
+      unlockedDay: null,
+      quotaDay: null,
+      skippedDay: null,
+    };
+    p.state = "new";
+    p.unlockedDay = today;
+    store.progress[progressKey(book, id)] = p;
+    unlocked.push({ ...toWord(book, i, catalog[i]!, p), state: "new", dueAt: null });
+  }
+  return unlocked;
+}
+
+function trimPendingToGoal(store: Store, today: string, dailyGoal: number, book: Book) {
+  const { newLearned } = countedToday(store, today, book);
+  const keep = Math.max(0, dailyGoal - newLearned);
+  const pendingKeys = Object.entries(store.progress)
+    .filter(([, p]) => p.book === book && p.state === "new")
+    .map(([key]) => key)
+    .sort((a, b) => Number(a.split(":")[1]) - Number(b.split(":")[1]));
+  for (const key of pendingKeys.slice(keep)) {
+    const p = store.progress[key]!;
+    p.state = "queued";
+    p.unlockedDay = null;
+  }
+}
+
+function toDayKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+// --- Actions (same names/shapes as the Muse server actions) ---
+
+async function getOverview(args: { today: string }): Promise<Overview> {
+  const store = loadStore();
+  const { currentBook } = store.settings;
+  await topUpNewWords(store, args.today, currentBook);
+  saveStore(store);
+
+  const books = BOOKS.map((book) => {
+    let learned = 0;
+    let mastered = 0;
+    for (const p of Object.values(store.progress)) {
+      if (p.book !== book) continue;
+      if (p.state === "learning" || p.state === "review" || p.state === "mastered") learned += 1;
+      if (p.state === "mastered") mastered += 1;
+    }
+    return { book, total: BOOK_SIZES[book], learned, mastered };
+  });
+
+  const catalog = await loadCatalog(currentBook);
+  const partitions: Overview["partitions"] = { new: [], learning: [], review: [], mastered: [] };
+  let queuedCount = 0;
+  for (let i = 0; i < catalog.length; i++) {
+    const p = store.progress[progressKey(currentBook, i + 1)];
+    const state = p?.state ?? "queued";
+    if (state === "queued") {
+      queuedCount += 1;
+      continue;
+    }
+    partitions[state].push(toWord(currentBook, i, catalog[i]!, p));
+  }
+
+  const total = catalog.length;
+  const masteredCount = partitions.mastered.length;
+  const learnedCount = partitions.learning.length + partitions.review.length + masteredCount;
+  const todayRow = store.studyDays[args.today];
+  const activity: Overview["activity"] = [];
+  const todayDate = new Date(`${args.today}T00:00:00`);
+  for (let i = 34; i >= 0; i--) {
+    const key = toDayKey(new Date(todayDate.getTime() - i * DAY_MS));
+    activity.push({ day: key, reviews: store.studyDays[key]?.reviews ?? 0 });
+  }
+  const counted = countedToday(store, args.today, currentBook);
+  return {
+    settings: store.settings,
+    books,
+    total,
+    remaining: total - masteredCount,
+    queuedCount,
+    learnedCount,
+    masteredCount,
+    progressPct: total ? Math.round((masteredCount / total) * 1000) / 10 : 0,
+    partitions,
+    today: {
+      day: args.today,
+      seconds: todayRow?.seconds ?? 0,
+      reviews: todayRow?.reviews ?? 0,
+      wordsSeen: todayRow?.wordsSeen ?? 0,
+      goal: store.settings.dailyGoal,
+      newLearned: counted.newLearned,
+      skippedKnown: counted.skippedKnown,
+    },
+    activity,
+  };
+}
+
+async function selectBook(args: { today: string; book: Book }): Promise<{ settings: Settings }> {
+  const store = loadStore();
+  store.settings.currentBook = args.book;
+  await topUpNewWords(store, args.today, args.book);
+  saveStore(store);
+  return { settings: store.settings };
+}
+
+async function gradeWord(args: {
+  wordId: number;
+  grade: Grade;
+  today: string;
+  firstToday?: boolean;
+}) {
+  const store = loadStore();
+  const book = store.settings.currentBook;
+  const prev: Progress = store.progress[progressKey(book, args.wordId)] ?? {
+    book,
+    state: "new",
+    stage: 0,
+    dueAt: null,
+    lastReviewedAt: null,
+    knownCount: 0,
+    unknownCount: 0,
+    fuzzyCount: 0,
+    unlockedDay: args.today,
+    quotaDay: null,
+    skippedDay: null,
+  };
+  const now = new Date();
+  let state: State = prev.state === "queued" ? "new" : prev.state;
+  let stage = prev.stage;
+  let dueAt: string | null = prev.dueAt;
+  let { knownCount, unknownCount, fuzzyCount } = prev;
+
+  if (args.grade === "mastered") {
+    state = "mastered";
+    dueAt = null;
+    knownCount += 1;
+  } else if (args.grade === "unknown") {
+    state = "learning";
+    stage = 0;
+    dueAt = new Date(now.getTime() + DAY_MS).toISOString();
+    unknownCount += 1;
+  } else if (args.grade === "fuzzy") {
+    state = "learning";
+    stage = Math.max(0, prev.stage - 1);
+    dueAt = new Date(now.getTime() + DAY_MS).toISOString();
+    fuzzyCount += 1;
+  } else {
+    knownCount += 1;
+    if (prev.state === "new" || prev.state === "queued" || prev.state === "learning") {
+      state = "review";
+      stage = 1;
+      dueAt = new Date(now.getTime() + (KNOWN_INTERVAL_DAYS[0] ?? 3) * DAY_MS).toISOString();
+    } else {
+      state = "review";
+      stage = Math.min(prev.stage + 1, KNOWN_INTERVAL_DAYS.length);
+      const days = KNOWN_INTERVAL_DAYS[Math.min(stage, KNOWN_INTERVAL_DAYS.length) - 1] ?? 30;
+      dueAt = new Date(now.getTime() + days * DAY_MS).toISOString();
+    }
+  }
+
+  const isNewWord = prev.state === "new" || prev.state === "queued";
+  let { quotaDay, skippedDay } = prev;
+  if (isNewWord && !quotaDay) {
+    if (args.grade === "mastered") skippedDay = args.today;
+    else quotaDay = args.today;
+  }
+
+  store.progress[progressKey(book, args.wordId)] = {
+    book,
+    state,
+    stage,
+    dueAt,
+    lastReviewedAt: now.toISOString(),
+    knownCount,
+    unknownCount,
+    fuzzyCount,
+    unlockedDay: prev.unlockedDay ?? args.today,
+    quotaDay,
+    skippedDay,
+  };
+  const day = store.studyDays[args.today] ?? { seconds: 0, reviews: 0, wordsSeen: 0 };
+  day.reviews += 1;
+  if (args.firstToday) day.wordsSeen += 1;
+  store.studyDays[args.today] = day;
+
+  let replacement: Word | null = null;
+  if (isNewWord && args.grade === "mastered" && !prev.quotaDay) {
+    const unlocked = await topUpNewWords(store, args.today, book);
+    replacement = unlocked[0] ?? null;
+  }
+  saveStore(store);
+  const counted = countedToday(store, args.today, book);
+  return {
+    wordId: args.wordId,
+    state,
+    stage,
+    dueAt,
+    replacement,
+    newLearned: counted.newLearned,
+    skippedKnown: counted.skippedKnown,
+  };
+}
+
+async function updateSettings(args: {
+  today: string;
+  dailyGoal: number;
+  countdownSeconds: number;
+  appearance: "light" | "dark";
+}): Promise<{ settings: Settings }> {
+  const store = loadStore();
+  store.settings = {
+    ...store.settings,
+    dailyGoal: args.dailyGoal,
+    countdownSeconds: args.countdownSeconds,
+    appearance: args.appearance,
+  };
+  trimPendingToGoal(store, args.today, args.dailyGoal, store.settings.currentBook);
+  await topUpNewWords(store, args.today, store.settings.currentBook);
+  saveStore(store);
+  return { settings: store.settings };
+}
+
+async function recordStudy(args: { today: string; seconds: number }): Promise<{ ok: true }> {
+  const store = loadStore();
+  const day = store.studyDays[args.today] ?? { seconds: 0, reviews: 0, wordsSeen: 0 };
+  day.seconds += Math.min(3600, Math.max(0, args.seconds));
+  store.studyDays[args.today] = day;
+  saveStore(store);
+  return { ok: true as const };
+}
+
+async function importN3Deck(args: { today: string }) {
+  const catalog = await loadCatalog("N3");
+  const store = loadStore();
+  await topUpNewWords(store, args.today, store.settings.currentBook);
+  saveStore(store);
+  return {
+    total: catalog.length,
+    imported: false,
+    matched: 0,
+    withAudio: catalog.filter((w) => w[9]).length,
+  };
+}
+
+export const api = {
+  getOverview,
+  selectBook,
+  gradeWord,
+  updateSettings,
+  recordStudy,
+  importN3Deck,
+};
+
+export type ApiResponse<T, K extends keyof T> = T[K] extends (
+  ...args: never[]
+) => Promise<infer R>
+  ? R
+  : never;
+export type ApiRequest<T, K extends keyof T> = T[K] extends (
+  arg: infer A,
+) => Promise<unknown>
+  ? A
+  : never;

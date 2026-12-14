@@ -1,0 +1,370 @@
+/* Chinese typeface: 思源黑体 (Source Han Sans SC). Loaded from Google
+   Fonts as Noto Sans SC — the same font family under Google's name —
+   in the four weights the UI uses; the browser only downloads the
+   unicode-range slices a page actually renders. A locally installed
+   Source Han Sans SC takes precedence via the font stack below.
+   Japanese words keep their serif stack (.jp-serif). */
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --font-sans: "Source Han Sans SC", "Noto Sans SC", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+/* Unified colour scheme: the whole app — page, home summary, start
+   sheet, card front and back, grading bar, settings — follows one set
+   of tokens per appearance （浅色 light by default, 深色 dark). The
+   client sets data-theme on the app root from the saved setting. */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f7fa;
+  --surface: #ffffff;
+  --surface-2: #eceef4;
+  --text: #232946;
+  --text-2: #3c4260;
+  --dim: #767c99;
+  --faint: #a8adc4;
+  --border: #e9eaf1;
+  --accent: #3d5afe;
+  --on-accent: #ffffff;
+  --chip: #e6e8ff;
+  --tile-mint: #e2f7ec;
+  --tile-mint-text: #0e7350;
+  --tile-lav: #e6e8ff;
+  --tile-lav-text: #3d5afe;
+  --tile-red: #ffe3e3;
+  --tile-amber: #fdf0d3;
+  --tile-amber-text: #9a6705;
+  --backdrop: #c9c9cd;
+  --ghost: #d3d3d7;
+  --gold: #a97b12;
+  --icon-new-bg: #dcf2e4;
+  --icon-learning-bg: #fbeecd;
+  --icon-review-bg: #dbeafe;
+  /* Card thickness: the visible edge strip between the two faces, so
+     the card never vanishes edge-on mid-flip. 8px — a bit thinner than
+     before, still clearly visible as the card turns over. */
+  --card-thickness: 8px;
+  --card-edge: #e3e7f2;
+  --card-edge-2: #b4bcd4;
+  /* Grading bar, matching the reference photo: one unified light-grey
+     pill, no border, no tinted segments, muted grey-navy labels.
+     Colour appears only while a segment is pressed: a pale tint, a
+     coloured label, and a bold 3px coloured outline. */
+  --grade-bar-bg: #f0f0f5;
+  --grade-label: #5a5e78;
+  --grade-unknown-bg: #ffe1e4;
+  --grade-unknown-text: #c81e2b;
+  --grade-unknown-ring: #e5484d;
+  --grade-fuzzy-bg: #fdeec4;
+  --grade-fuzzy-text: #8a5a00;
+  --grade-fuzzy-ring: #e8930c;
+  --grade-known-bg: #d9f2e2;
+  --grade-known-text: #0e6b3f;
+  --grade-known-ring: #22a355;
+  --grade-mastered-bg: #dde4ff;
+  --grade-mastered-text: #2f47d6;
+  --grade-mastered-ring: #3d5afe;
+  /* Soft drop shadow lifts the white card off the near-white page,
+     as in the reference image. Removed while the card flips (see
+     .study-card.flipping) so it never shows as lines mid-turn. */
+  --card-shadow: 0 12px 30px rgba(35, 41, 70, 0.18);
+  --panel-shadow: 0 6px 24px rgba(35, 41, 70, 0.06), 0 1px 4px rgba(35, 41, 70, 0.04);
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0b0d;
+  --surface: #1d1d24;
+  --surface-2: #26262e;
+  --text: #f2f2f5;
+  --text-2: #c9c9d4;
+  --dim: #9a9aa6;
+  --faint: #62626e;
+  --border: #2e2e38;
+  --accent: #5b74ff;
+  --on-accent: #ffffff;
+  --chip: #262a4d;
+  --tile-mint: #123527;
+  --tile-mint-text: #4ade9e;
+  --tile-lav: #23264d;
+  --tile-lav-text: #93a5ff;
+  --tile-red: #3d1a1e;
+  --tile-amber: #3a2d10;
+  --tile-amber-text: #f5c04e;
+  --backdrop: #101014;
+  --ghost: #1d1d24;
+  --gold: #d8b25c;
+  --icon-new-bg: #14301f;
+  --icon-learning-bg: #33270e;
+  --icon-review-bg: #12283a;
+  --card-thickness: 8px;
+  --card-edge: #3d3d4a;
+  --card-edge-2: #23232b;
+  /* Same principle in dark mode: unified dark-grey pill, no border or
+     tints until pressed, then a bold coloured outline. */
+  --grade-bar-bg: #22222a;
+  --grade-label: #a9a9b8;
+  --grade-unknown-bg: #4d2129;
+  --grade-unknown-text: #ffb3b8;
+  --grade-unknown-ring: #ff6b72;
+  --grade-fuzzy-bg: #4a3710;
+  --grade-fuzzy-text: #ffd27a;
+  --grade-fuzzy-ring: #f5a623;
+  --grade-known-bg: #15402a;
+  --grade-known-text: #7ee2a8;
+  --grade-known-ring: #3ecf6f;
+  --grade-mastered-bg: #27326e;
+  --grade-mastered-text: #b3c0ff;
+  --grade-mastered-ring: #7d92ff;
+  --card-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  --panel-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+}
+
+/* All Chinese UI text in 思源黑体； buttons and inputs inherit it. */
+body {
+  font-family: var(--font-sans);
+}
+
+.jp-serif {
+  font-family: "Hiragino Mincho ProN", "Hiragino Mincho Pro", "Yu Mincho", "YuMincho",
+    "Noto Serif JP", "Songti SC", serif;
+}
+
+/* Start-of-study bottom sheet rises over the dimmed card. */
+@keyframes sheet-up {
+  from {
+    transform: translateY(48px);
+    opacity: 0.4;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+.sheet-up {
+  animation: sheet-up 0.32s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet-up {
+    animation: none;
+  }
+}
+
+/* The study card must not scroll the page while it is being dragged.
+   The card container itself is invisible: no border, no focus/active
+   outline and no tap-highlight rectangle when tapped to flip — the
+   card is defined only by its face surface and soft shadow. */
+.study-card {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  perspective: 1200px;
+  perspective-origin: 50% 50%;
+  border: 0;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.study-card:focus,
+.study-card:focus-visible,
+.study-card:active {
+  outline: none;
+  box-shadow: none;
+}
+.study-card button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* True 3D flip, mechanics from the user's reference sample: the
+   inner wrapper rotates around Y over .7s with
+   cubic-bezier(.4,.2,.2,1) when the outer card gets .flipped; front
+   and back faces hide their reverse side. Everything that belongs to
+   the card (shuffle, speaker, chip, countdown ring) lives inside a
+   face, so it rotates with the card instead of floating static above
+   it. Resetting to the next card's front uses .card-flip-instant so
+   there is no reverse-flip flash. */
+.card-flip {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  will-change: transform;
+  transition: transform 0.7s cubic-bezier(0.4, 0.2, 0.2, 1);
+}
+.study-card.flipped .card-flip {
+  transform: rotateY(180deg);
+}
+.card-flip-instant {
+  transition: none;
+}
+.card-flip-instant .card-face {
+  transition: none;
+}
+/* iOS Safari bug: backface-visibility on the face alone does not stop
+   layered children (the absolutely positioned chip/icons row) from
+   bleeding through mirrored onto the other face. So: apply it to every
+   descendant too, lift each face half the card's thickness toward the
+   viewer in its own orientation so depth sorting is unambiguous (and
+   the two faces sit a real card-thickness apart, joined by the
+   .card-edge strips), and — belt and braces — swap face visibility at
+   the flip's midpoint (half of the 0.7s duration), when the card is
+   edge-on and only its edge strip shows. The hidden face and
+   everything in it is then not rendered at all, so nothing can show
+   mirrored or overlap the visible face's icons. */
+.card-face,
+.card-face * {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.card-face {
+  position: absolute;
+  inset: 0;
+  /* Soft shadow lifts the card off the page at rest. It fades back in
+     over 0.3s once a flip settles (see .flipping below). */
+  box-shadow: var(--card-shadow);
+  transition:
+    visibility 0s linear 0.35s,
+    box-shadow 0.3s ease;
+}
+/* While the card is flipping there is no shadow at all: each face's
+   shadow would otherwise rotate with it and show edge-on as two
+   stray lines either side of the turning card. Removed instantly at
+   flip start; the base rule's 0.3s transition fades it back in after
+   the flip completes. */
+.study-card.flipping .card-face {
+  box-shadow: none;
+  transition:
+    visibility 0s linear 0.35s,
+    box-shadow 0s;
+}
+.card-face-front {
+  transform: rotateY(0deg) translateZ(calc(var(--card-thickness) / 2));
+}
+.card-face-back {
+  transform: rotateY(180deg) translateZ(calc(var(--card-thickness) / 2));
+}
+/* The card's thickness: two edge strips joining the faces along the
+   left and right sides, each as wide as the card is thick and turned
+   90 degrees so it spans the gap between front and back. Mid-flip,
+   when the faces are edge-on and would otherwise disappear to a
+   hairline, one strip faces the viewer and the card reads as a solid
+   object turning over. The symmetric gradient (darker at both rims,
+   lighter in the middle) gives the strip a rounded, card-stock look;
+   it is inset from the top and bottom so it follows the faces' 32px
+   corner radius instead of poking past it. Double-sided on purpose:
+   the left strip shows through the first half of the flip, the right
+   strip through the second.
+
+   The strips exist only for the flip itself, so they are hidden at
+   rest and shown only while .flipping. At rest on the back, the back
+   face sits half the thickness behind the card plane and perspective
+   projects it a hair narrower than the container, while each strip
+   spans the full thickness — left visible, a strip would project as
+   a stray vertical shadow-like line just outside the flipped card's
+   left (and right) edge. Mid-flip the faces are turning away and
+   the strip is the card's edge, so it shows then and only then. */
+.card-edge {
+  visibility: hidden;
+  position: absolute;
+  top: 26px;
+  bottom: 26px;
+  width: var(--card-thickness);
+  border-radius: calc(var(--card-thickness) / 2);
+  background: linear-gradient(
+    90deg,
+    var(--card-edge-2),
+    var(--card-edge) 50%,
+    var(--card-edge-2)
+  );
+  backface-visibility: visible;
+  -webkit-backface-visibility: visible;
+  pointer-events: none;
+}
+.study-card.flipping .card-edge {
+  visibility: visible;
+}
+.card-edge-left {
+  left: calc(var(--card-thickness) / -2);
+  transform: rotateY(90deg);
+}
+.card-edge-right {
+  right: calc(var(--card-thickness) / -2);
+  transform: rotateY(90deg);
+}
+.card-face-off {
+  visibility: hidden;
+}
+/* The card flip always animates, even when the device has Reduce
+   Motion on: it is the core interaction the user asked to keep
+   noticeable and smooth, and disabling it here made the flip
+   disappear (instant front/back swap) on phones with that setting.
+   Decorative motion (sheet rise, spelling shake) still honours
+   prefers-reduced-motion above/below. */
+
+/* 拼写练习 wrong answer: the underline input on the card shakes (and
+   turns red via its classes) instead of a feedback box appearing and
+   pushing the layout down. The class is removed on animationend and
+   re-added on the next wrong submit, so it can shake repeatedly. */
+@keyframes spelling-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-10px);
+  }
+  40% {
+    transform: translateX(10px);
+  }
+  60% {
+    transform: translateX(-6px);
+  }
+  80% {
+    transform: translateX(6px);
+  }
+}
+.spelling-shake {
+  animation: spelling-shake 0.4s ease-in-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spelling-shake {
+    animation: none;
+  }
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
