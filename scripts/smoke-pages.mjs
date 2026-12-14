@@ -1,7 +1,7 @@
 // Smoke test pages + responsive layout against built dist/:
 // mobile bottom nav 首页/统计/我的 -> stats greeting/streak/ring/
 // heatmap/word-of-day -> me profile+settings (cards goal, sounds,
-// tone colours on HSK) -> desktop top nav + two-column home.
+// tone colours on HSK) -> desktop top nav + single-column home.
 // Usage: bun run build && node scripts/smoke-pages.mjs
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
@@ -61,14 +61,14 @@ check("me settings cards goal", await page.getByText("每日目标 · 卡片数"
 check("sounds toggle", await page.getByRole("switch", { name: "音效" }).isVisible());
 check("tone toggle hidden on JLPT", (await page.getByText("汉字声调颜色").count()) === 0);
 
-// Desktop width: top nav + stats preview aside on home.
+// Desktop width: top nav + single centred home column (no right aside).
 await page.setViewportSize({ width: 1280, height: 900 });
 await page.getByRole("button", { name: /首页/ }).first().click();
 await page.getByText("开始背词").waitFor({ timeout: 5000 });
 check("desktop top nav stats", await page.getByRole("button", { name: /统计/ }).first().isVisible());
-check("desktop word of day aside", await page.getByText("每日一词").isVisible());
+check("desktop home has no word of day aside", (await page.getByText("每日一词").count()) === 0);
 const mainWidth = await page.evaluate(() => document.querySelector("main")?.clientWidth ?? 0);
-check("desktop wide column", mainWidth > 900);
+check("desktop centred column", mainWidth > 700 && mainWidth <= 880);
 
 check("no page errors", errors.length === 0);
 if (errors.length) console.log(errors);
