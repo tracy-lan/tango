@@ -1433,6 +1433,9 @@ function SettingsPanel({
   const [cardFront, setCardFront] = useState<CardFrontDisplay>(() =>
     normalizeCardFront(data.settings.cardFront),
   );
+  // Only the card-front section for the current book's direction is
+  // shown (JLPT → Japanese, HSK → Chinese); both stay persisted.
+  const direction = bookDirection(data.settings.currentBook);
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const save = useMutation({
@@ -1655,7 +1658,8 @@ function SettingsPanel({
           )}
         </section>
 
-        <section aria-label={t.cardFrontJa} className="mt-6">
+        {direction === "ja" && (
+        <section aria-label={t.cardFrontJa} className="mt-6 pb-4">
           <h3 className="font-medium">{t.cardFrontJa}</h3>
           <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{t.cardFrontJaDesc}</p>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -1670,7 +1674,9 @@ function SettingsPanel({
             )}
           </div>
         </section>
+        )}
 
+        {direction === "zh" && (
         <section aria-label={t.cardFrontZh} className="mt-6 pb-4">
           <h3 className="font-medium">{t.cardFrontZh}</h3>
           <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{t.cardFrontZhDesc}</p>
@@ -1686,6 +1692,7 @@ function SettingsPanel({
             )}
           </div>
         </section>
+        )}
       </div>
     </div>
   );
