@@ -1,5 +1,7 @@
 # Tango (standalone)
 
+Live: https://tango-lac.vercel.app
+
 Tango, Japanese JLPT vocabulary flashcard app with spaced repetition —
 standalone web version, deployable to Vercel (or any static host)
 without Muse.
