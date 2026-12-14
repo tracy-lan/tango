@@ -48,7 +48,7 @@ page.on("pageerror", (e) => errors.push(String(e)));
 await page.goto(base, { waitUntil: "networkidle" });
 await page.getByText("开始背词").waitFor({ timeout: 15000 });
 
-// Open settings (gear button aria 打开设置).
+// Gear opens the Me page with settings sections.
 await page.getByRole("button", { name: "打开设置" }).click();
 await page.getByText("日语卡片正面").waitFor({ timeout: 5000 });
 check("JA section", await page.getByText("日语卡片正面").isVisible());
@@ -85,7 +85,7 @@ if (await sheet.isVisible().catch(() => false)) {
 }
 const front = page.locator(".card-face-front");
 check("front visible", await front.isVisible());
-check("front speaker hidden", (await front.locator("button").count()) === 1); // shuffle only
+check("front speaker hidden, no shuffle", (await front.locator("button").count()) === 0);
 const frontText = await front.innerText();
 console.log("FRONT:", frontText.replace(/\s+/g, " ").slice(0, 160));
 
