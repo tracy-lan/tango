@@ -11,15 +11,26 @@ import {
   Hand,
   Keyboard,
   Lightbulb,
+  LogOut,
   NotebookPen,
   Play,
   Settings,
   Shuffle,
   SkipForward,
+  User,
   Volume2,
   X,
 } from "lucide-react";
 import { api, type ApiResponse } from "./api";
+import {
+  getAuthState,
+  initAuth,
+  signInWithProvider,
+  signOut,
+  subscribeAuth,
+  type AuthState,
+  type OAuthProvider,
+} from "./sync";
 
 type Overview = ApiResponse<typeof api, "getOverview">;
 type Word = Overview["partitions"]["new"][number];
@@ -355,6 +366,20 @@ type View =
 export function App() {
   const [today] = useState(todayKey);
   const [view, setView] = useState<View>({ kind: "home" });
+  const queryClient = useQueryClient();
+  // Google/GitHub login + cloud sync (src/sync.ts). Inert when the
+  // build has no Supabase env: auth.configured is false and the app
+  // behaves exactly like the purely local version.
+  const [auth, setAuth] = useState<AuthState>(getAuthState);
+  useEffect(() => {
+    const unsubscribe = subscribeAuth(setAuth);
+    initAuth(() => {
+      // Cloud copy replaced the local store: refetch so every view
+      // shows the synced progress/settings.
+      void queryClient.invalidateQueries({ queryKey: ["overview"] });
+    });
+    return unsubscribe;
+  }, [queryClient]);
   // Appearance (浅色/深色): saved server-side with the other settings;
   // a local override previews the switch instantly, and localStorage
   // remembers it so the loading screen already uses the right colours.
@@ -463,7 +488,7 @@ export function App() {
       ) : view.kind === "spelling" ? (
         <SpellingView data={data} today={today} onExit={() => setView({ kind: "home" })} />
       ) : (
-        <HomeView data={data} today={today} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} />
+        <HomeView data={data} today={today} auth={auth} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} />
       )}
     </div>
   );
@@ -474,16 +499,19 @@ export function App() {
 function HomeView({
   data,
   today,
+  auth,
   onOpen,
   onThemeChange,
 }: {
   data: Overview;
   today: string;
+  auth: AuthState;
   onOpen: (v: View) => void;
   onThemeChange: (t: Appearance | null) => void;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [bookPickerOpen, setBookPickerOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   // The two actions that matter on the front page: 开始背词 (today's new
   // words) and 复习 (words the user has been having trouble with —
   // 不认识/模糊 in 强化复习 plus reviews that are due). Below them, two
@@ -527,14 +555,17 @@ function HomeView({
         <main className="mx-auto flex h-full w-full max-w-xl flex-col px-5 pb-safe pt-safe">
           <div className="flex items-center justify-between pt-3">
             <h1 className="text-[22px] font-semibold tracking-wide">Tango</h1>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              aria-label="打开设置"
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]"
-            >
-              <Settings size={18} aria-hidden="true" />
-            </button>
+            <div className="flex items-center gap-2">
+              <AccountButton auth={auth} onClick={() => setAccountOpen(true)} />
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="打开设置"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)] text-[var(--dim)]"
+              >
+                <Settings size={18} aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
           <section
@@ -754,6 +785,210 @@ function HomeView({
       {bookPickerOpen && (
         <BookPicker data={data} today={today} onClose={() => setBookPickerOpen(false)} />
       )}
+      {accountOpen && <AccountSheet auth={auth} onClose={() => setAccountOpen(false)} />}
+    </div>
+  );
+}
+
+/* -------------------------------- Account --------------------------------- */
+
+// Header account entry: 登录 when signed out, avatar + name when in.
+function AccountButton({ auth, onClick }: { auth: AuthState; onClick: () => void }) {
+  const user = auth.user;
+  if (!user) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label="登录，同步学习进度"
+        className="flex h-9 items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 text-sm font-medium text-[var(--text-2)]"
+      >
+        <User size={16} aria-hidden="true" />
+        登录
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`账号 ${user.name}，查看同步状态`}
+      className="flex h-9 max-w-[150px] items-center gap-2 rounded-full bg-[var(--surface)] py-1 pl-1 pr-3 text-sm font-medium text-[var(--text-2)]"
+    >
+      {user.avatarUrl ? (
+        <img
+          src={user.avatarUrl}
+          alt=""
+          className="h-7 w-7 shrink-0 rounded-full object-cover"
+          referrerPolicy="no-referrer"
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[13px] font-semibold text-[var(--on-accent)]"
+        >
+          {user.name.slice(0, 1).toUpperCase()}
+        </span>
+      )}
+      <span className="truncate">{user.name}</span>
+    </button>
+  );
+}
+
+function GoogleLogo() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" className="shrink-0">
+      <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z" />
+      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.6 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+      <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z" />
+    </svg>
+  );
+}
+
+function GitHubLogo() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" className="shrink-0" fill="currentColor">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+    </svg>
+  );
+}
+
+function AccountSheet({ auth, onClose }: { auth: AuthState; onClose: () => void }) {
+  const [busy, setBusy] = useState<OAuthProvider | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const user = auth.user;
+
+  const signIn = async (provider: OAuthProvider) => {
+    if (busy) return;
+    setBusy(provider);
+    setError(null);
+    const message = await signInWithProvider(provider);
+    if (message) {
+      // On success the browser redirects to the provider, so only an
+      // error ever returns here.
+      setBusy(null);
+      setError("登录失败，请重试");
+    }
+  };
+
+  const syncText =
+    auth.status === "syncing"
+      ? "同步中…"
+      : auth.status === "synced"
+        ? "学习进度已同步"
+        : auth.status === "error"
+          ? "同步失败，进度已保存在本机，稍后自动重试"
+          : "";
+
+  return (
+    <div
+      className="fixed inset-0 z-20 flex items-end justify-center bg-black/60 sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label="账号"
+      onClick={onClose}
+    >
+      <div
+        className="sheet-up w-full max-w-xl rounded-t-3xl bg-[var(--surface)] px-5 pb-safe pt-4 text-[var(--text)] sm:rounded-3xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg font-semibold">{user ? "账号" : "登录同步"}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭账号"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+
+        {user ? (
+          <div className="pb-4 pt-4">
+            <div className="flex items-center gap-3.5">
+              {user.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt=""
+                  className="h-12 w-12 shrink-0 rounded-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-lg font-semibold text-[var(--on-accent)]"
+                >
+                  {user.name.slice(0, 1).toUpperCase()}
+                </span>
+              )}
+              <div className="min-w-0">
+                <p className="truncate font-semibold">{user.name}</p>
+                {user.email && <p className="truncate text-sm text-[var(--dim)]">{user.email}</p>}
+              </div>
+            </div>
+            <p className="mt-4 text-sm leading-relaxed text-[var(--dim)]" role="status">
+              {syncText}
+              {user.provider === "google"
+                ? " · Google 账号"
+                : user.provider === "github"
+                  ? " · GitHub 账号"
+                  : ""}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                void signOut();
+                onClose();
+              }}
+              className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)]"
+            >
+              <LogOut size={17} aria-hidden="true" />
+              退出登录
+            </button>
+            <p className="mt-3 text-center text-xs leading-relaxed text-[var(--dim)]">
+              退出后本机进度保留，重新登录同一账号会继续同步。
+            </p>
+          </div>
+        ) : (
+          <div className="pb-4 pt-3">
+            <p className="text-sm leading-relaxed text-[var(--dim)]">
+              登录后，学习进度、设置和每日记录会在手机和网页之间自动同步。首次登录会把本机现有进度导入账号。
+            </p>
+            <div className="mt-4 space-y-2.5">
+              <button
+                type="button"
+                disabled={!auth.configured || busy !== null}
+                onClick={() => void signIn("google")}
+                className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)] transition-opacity disabled:opacity-45"
+              >
+                <GoogleLogo />
+                {busy === "google" ? "正在跳转…" : "Google 登录"}
+              </button>
+              <button
+                type="button"
+                disabled={!auth.configured || busy !== null}
+                onClick={() => void signIn("github")}
+                className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--surface-2)] px-4 py-3 font-medium text-[var(--text)] transition-opacity disabled:opacity-45"
+              >
+                <GitHubLogo />
+                {busy === "github" ? "正在跳转…" : "GitHub 登录"}
+              </button>
+            </div>
+            {!auth.configured && (
+              <p className="mt-3 text-center text-xs leading-relaxed text-[var(--dim)]">
+                同步尚未配置（缺少 Supabase 环境变量），当前进度只保存在本机。
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="mt-3 text-center text-sm font-medium text-[#e5484d]">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

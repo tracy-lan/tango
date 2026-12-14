@@ -3,8 +3,12 @@
 // In the Muse version these were server actions (defineAction + ctx.db
 // over SQLite). Here the exact same operations run in the browser:
 // the word catalogs are bundled (lazily, per book) and all user state
-// — progress, settings, study days — persists in localStorage.
-// Progress is therefore per-browser/per-device and does not sync.
+// — progress, settings, study days — persists in localStorage, which
+// stays the offline cache / source of truth on this device. When the
+// user signs in (Google/GitHub via Supabase, see src/sync.ts) the
+// whole store additionally syncs to their Supabase `user_state` row;
+// signed out (or with no Supabase env configured) everything works
+// exactly as the purely local version did.
 //
 // Scheduling/quota semantics are ported 1:1 from server/src/actions.ts.
 
@@ -88,42 +92,133 @@ interface Progress {
   skippedDay: string | null;
 }
 
-interface Store {
+export interface Store {
   settings: Settings;
   progress: Record<string, Progress>;
   studyDays: Record<string, { seconds: number; reviews: number; wordsSeen: number }>;
+  // ISO timestamp of the last real change to this store. Cloud sync
+  // compares it against the Supabase row to decide which copy is
+  // newer. Absent in stores saved before sync existed.
+  savedAt?: string;
 }
 
 const STORE_KEY = "tango-standalone-v1";
 const DAY_MS = 86_400_000;
 const KNOWN_INTERVAL_DAYS = [3, 7, 14, 30];
 
-const defaultStore = (): Store => ({
+export const emptyStore = (): Store => ({
   settings: { dailyGoal: 20, countdownSeconds: 5, appearance: "light", currentBook: "N3" },
   progress: {},
   studyDays: {},
 });
 
+/** Coerce untrusted JSON (localStorage or the cloud row) into a Store. */
+export function normalizeStore(raw: unknown): Store | null {
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = raw as Partial<Store>;
+  if (
+    !parsed.settings ||
+    typeof parsed.settings !== "object" ||
+    !parsed.progress ||
+    typeof parsed.progress !== "object" ||
+    !parsed.studyDays ||
+    typeof parsed.studyDays !== "object"
+  ) {
+    return null;
+  }
+  const progress: Record<string, Progress> = {};
+  for (const [key, value] of Object.entries(parsed.progress)) {
+    if (value && typeof value === "object") progress[key] = value as Progress;
+  }
+  const studyDays: Store["studyDays"] = {};
+  for (const [key, value] of Object.entries(parsed.studyDays)) {
+    if (value && typeof value === "object") studyDays[key] = value;
+  }
+  return {
+    settings: { ...emptyStore().settings, ...parsed.settings },
+    progress,
+    studyDays,
+    ...(typeof parsed.savedAt === "string" ? { savedAt: parsed.savedAt } : {}),
+  };
+}
+
 function loadStore(): Store {
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (!raw) return defaultStore();
-    const parsed = JSON.parse(raw) as Partial<Store>;
-    return {
-      settings: { ...defaultStore().settings, ...parsed.settings },
-      progress: parsed.progress ?? {},
-      studyDays: parsed.studyDays ?? {},
-    };
+    if (!raw) return emptyStore();
+    return normalizeStore(JSON.parse(raw)) ?? emptyStore();
   } catch {
-    return defaultStore();
+    return emptyStore();
   }
 }
 
-function saveStore(store: Store) {
+// --- Store persistence + change notification (used by cloud sync) ---
+
+type StoreSaveListener = (store: Store) => void;
+const storeSaveListeners = new Set<StoreSaveListener>();
+
+/** Called after every real change to the local store. Returns unsubscribe. */
+export function subscribeToStoreSaves(listener: StoreSaveListener): () => void {
+  storeSaveListeners.add(listener);
+  return () => storeSaveListeners.delete(listener);
+}
+
+export function getLocalStore(): Store {
+  return loadStore();
+}
+
+/**
+ * Replace the local store wholesale (cloud copy won). Does not notify
+ * save listeners — the cloud already has this exact state.
+ */
+export function replaceLocalStore(store: Store, savedAt: string) {
+  saveStore({ ...store, savedAt }, { savedAt, notify: false, force: true });
+}
+
+/**
+ * Whether the store holds any actual study history, as opposed to a
+ * fresh device that merely unlocked today's pending new words. Sync
+ * uses this so an empty device can never overwrite real cloud
+ * progress just because it was opened more recently.
+ */
+export function storeHasProgress(store: Store): boolean {
+  for (const p of Object.values(store.progress)) {
+    if (p.state === "learning" || p.state === "review" || p.state === "mastered") return true;
+    if (p.knownCount + p.unknownCount + p.fuzzyCount > 0) return true;
+  }
+  return Object.values(store.studyDays).some((d) => d.reviews > 0);
+}
+
+function saveStore(
+  store: Store,
+  opts: { savedAt?: string; notify?: boolean; force?: boolean } = {},
+) {
+  // Actions save unconditionally (getOverview tops up new words, then
+  // saves even if nothing changed). Only a real change may bump
+  // savedAt / trigger a cloud upload — otherwise merely opening the
+  // app would make this device look "newer" than the cloud copy.
+  if (!opts.force) {
+    const before = loadStore();
+    const strip = (s: Store) => JSON.stringify({ ...s, savedAt: undefined });
+    if (strip(before) === strip(store) && before.savedAt) {
+      store.savedAt = before.savedAt;
+      return;
+    }
+  }
+  store.savedAt = opts.savedAt ?? new Date().toISOString();
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(store));
   } catch {
     // Storage full/blocked: keep the session usable in memory.
+  }
+  if (opts.notify !== false) {
+    for (const listener of storeSaveListeners) {
+      try {
+        listener(store);
+      } catch {
+        // A sync listener must never break a study action.
+      }
+    }
   }
 }
 
