@@ -9,7 +9,9 @@
 // Japanese gloss/example data is therefore CC BY-SA 4.0. See README
 // "Word data" and scripts/build_hsk_data.py. Not affiliated with CLEC.
 // Tuple: [hanzi, pinyin (tone marks), pinyin (toneless), partOfSpeechJa,
-// meaningJa, exampleZh, exampleJa]. Pronunciation is zh-CN TTS.
+// meaningJa, exampleZh, exampleJa]. Pronunciation: human recordings
+// from hugolpz/audio-cmn (CC BY-SA 4.0), streamed at runtime — see
+// src/cmnAudio.ts. Example sentences use zh-CN TTS.
 export type HskWordTuple = readonly [string, string, string, string, string, string, string];
 
 // HSK 1: 300 words
