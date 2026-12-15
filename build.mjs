@@ -45,7 +45,8 @@ async function build() {
     .replace("./assets/main.js", `./assets/${js.path.split("/").pop()}`)
     .replace("./assets/main.css", `./assets/${css.path.split("/").pop()}`);
   await writeFile("dist/index.html", html);
-  await cp("public/icon.webp", "dist/icon.webp");
+  await cp("public/icon.svg", "dist/icon.svg");
+  await cp("public/icon.png", "dist/icon.png");
   // GitHub Pages: stop Jekyll from swallowing files/dirs starting with _.
   await Bun.write("dist/.nojekyll", "");
   for (const out of result.outputs) {

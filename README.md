@@ -20,19 +20,40 @@ Two learning directions, with a 中文 / 日本語 UI language setting
   human pronunciation recordings streamed from CDN. Spelling
   practice accepts hanzi or pinyin (tone marks optional).
 
-Both directions share 开始背词 / 复习 / 拼写练习 / 已学词 / 错词本
-（学習スタート / 復習 / スペリング練習 / 学習済み単語 / 苦手単語帳）,
+Both directions share 开始学习 / 复习 / 拼写练习 / 已学词汇 / 错词本 / 收藏
+（学習を始める / 復習 / スペリング練習 / 学習済み単語 / 苦手単語帳）,
 memory-curve grading, daily genuinely-new-word goal, per-book
-three pages （首页 / 统计 / 我的： desktop top nav, mobile bottom tabs;
-stats with greeting, streak, daily cards ring, word of the day and a
-learning heatmap; profile + settings), progress, settings (language /
-new-words + cards goals / countdown / light-dark / sounds / tone colours /
+progress, and pages 首页 / 复习 / 拼写练习 / 词典 / 个人资料与设置
+(desktop left sidebar with the user profile card pinned to its
+bottom, mobile floating bottom tabs 首页/复习/拼写/词典/我的； 已学词汇
+is a home-page entry card next to 复习/错词本， not a tab; Figma design 2026-12-14: blue
+#779be7 hero + card back, orange book cover, 単 logo; home stat
+cards + weekly progress; no separate stats page), settings as
+Figma-style rows (label + current value + chevron; clicking a row
+slides its options open, one at a time: language /
+new-words + cards goals / sounds / tone colours /
 card-front display checkboxes for the current book's direction only
 — kana/romaji/speaker for Japanese, hanzi/pinyin/speaker for
 Chinese, both persisted; card back always
-complete), 3D
-flip cards with thickness, grading sound effects, and 思源黑体
-(Source Han Sans SC via Noto Sans SC).
+complete; light/dark is the dedicated header toggle, not a settings
+row; there is no card timer — cards flip only on tap), 3D flip cards
+(600ms, white front / blue back, content fits the card with no
+internal scrollbar), grading sound effects, 思源黑体
+(Source Han Sans SC via Noto Sans SC) for Chinese text, and
+源ノ角ゴシック (Source Han Sans JP via the Fontsource Noto Sans JP
+subset package on jsDelivr) for Japanese UI and JLPT vocabulary.
+词典 (dictionary) searches only within the bundled JLPT + HSK books
+(~16k words; catalogs lazy-load on first open): kana/kanji/romaji/
+Chinese meaning and hanzi/pinyin (tone-insensitive)/Japanese meaning,
+hiragana/katakana interchangeable, exact > prefix > contains ranking,
+全部/JLPT/HSK filter, book + study-status badges, tap to expand
+POS/pitch-or-tone/example, real pronunciation audio.
+收藏 (favourites): a clickable star on the study card (front and
+back), dictionary rows, and 复习/已学词汇/错词本 list rows fills gold
+(#f5c518) with a pop animation; favourites persist per book+word in
+the synced store (guests: localStorage) and collect under the 收藏
+tab next to 已学词汇/错词本, with count, search, book badges, and
+audio.
 
 ## How it differs from the Muse version
 
