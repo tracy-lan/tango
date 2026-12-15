@@ -3,14 +3,28 @@
    in the four weights the UI uses; the browser only downloads the
    unicode-range slices a page actually renders. A locally installed
    Source Han Sans SC takes precedence via the font stack below.
-   Japanese words keep their serif stack (.jp-serif). */
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
+
+   Japanese typeface: 源ノ角ゴシック (Source Han Sans JP), Adobe's
+   open-source CJK family. Adobe Fonts hosted kits need an account
+   kit ID, and the full SourceHanSansJP woff2 files are ~3 MB per
+   weight, so the webfont is the Fontsource subset package of the
+   same Adobe/Google design under Google's name (Noto Sans JP),
+   served by jsDelivr in unicode-range slices with font-display:
+   swap — only the slices a page renders are downloaded. A locally
+   installed Source Han Sans JP takes precedence via --font-jp. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
+@import url('https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-jp@5/400.css');
+@import url('https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-jp@5/500.css');
+@import url('https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-jp@5/700.css');
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
 @theme {
-  --font-sans: "Source Han Sans SC", "Noto Sans SC", "PingFang SC",
+  --font-sans: Inter, "Source Han Sans SC", "Noto Sans SC", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-jp: "Source Han Sans JP", "Noto Sans JP", "Hiragino Sans",
+    "Hiragino Kaku Gothic ProN", "Yu Gothic", "YuGothic", "Meiryo",
+    ui-sans-serif, system-ui, sans-serif;
   --text-xs: 12px;
   --text-xs--line-height: 16px;
   --text-sm: 14px;
@@ -31,70 +45,58 @@
   --text-5xl--line-height: 52px;
 }
 
-/* Unified colour scheme: the whole app — page, home summary, start
-   sheet, card front and back, grading bar, settings — follows one set
-   of tokens per appearance （浅色 light by default, 深色 dark). The
-   client sets data-theme on the app root from the saved setting. */
+/* Figma design palette (2026-12-14 re-skin). */
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f3f1ec;
-  --surface: #fdfcf9;
-  --surface-2: #eceef4;
-  --text: #232946;
-  --text-2: #3c4260;
-  --dim: #767c99;
-  --faint: #a8adc4;
-  --border: #e9eaf1;
-  --accent: #3d5afe;
-  --green: #1d9e63;
-  --green-soft: #d9f2e2;
-  --flame: #f59e0b;
+  --bg: #f8faf6;
+  --sidebar: #f7f3ea;
+  --study-bg: #f2f4ef;
+  --surface: #ffffff;
+  --surface-2: #eef3ff;
+  --text: #283730;
+  --text-2: #3d4a43;
+  --dim: #66736c;
+  --faint: #9ba49f;
+  --border: #e0e5de;
+  --accent: #779be7;
+  --accent-dark: #6689d4;
+  --accent-deep: #4e6fae;
+  --accent-tint: #eef3ff;
+  --accent-tint-2: #dbe7ff;
+  --orange: #e8945a;
+  --orange-deep: #c47a3e;
+  --orange-badge-bg: #f7e7db;
+  --orange-badge-text: #be664c;
+  --green: #6689d4;
+  --green-soft: #eef3ff;
+  --flame: #e8945a;
   --on-accent: #ffffff;
-  --chip: #e6e8ff;
-  --tile-mint: #e2f7ec;
-  --tile-mint-text: #0e7350;
-  --tile-lav: #e6e8ff;
-  --tile-lav-text: #3d5afe;
-  --tile-red: #ffe3e3;
-  --tile-amber: #fdf0d3;
-  --tile-amber-text: #9a6705;
-  --backdrop: #c9c9cd;
-  --ghost: #d3d3d7;
-  --gold: #a97b12;
-  --icon-new-bg: #dcf2e4;
-  --icon-learning-bg: #fbeecd;
-  --icon-review-bg: #dbeafe;
-  /* Card thickness: the visible edge strip between the two faces, so
-     the card never vanishes edge-on mid-flip. 8px — a bit thinner than
-     before, still clearly visible as the card turns over. */
-  --card-thickness: 8px;
-  --card-edge: #e3e7f2;
-  --card-edge-2: #b4bcd4;
-  /* Grading bar, matching the reference photo: one unified light-grey
-     pill, no border, no tinted segments, muted grey-navy labels.
-     Colour appears only while a segment is pressed: a pale tint, a
-     coloured label, and a bold 3px coloured outline. */
-  --grade-bar-bg: #f0f0f5;
-  --grade-label: #5a5e78;
-  --grade-unknown-bg: #ffe1e4;
-  --grade-unknown-text: #c81e2b;
-  --grade-unknown-ring: #e5484d;
-  --grade-fuzzy-bg: #fdeec4;
-  --grade-fuzzy-text: #8a5a00;
-  --grade-fuzzy-ring: #e8930c;
-  --grade-known-bg: #d9f2e2;
-  --grade-known-text: #0e6b3f;
-  --grade-known-ring: #22a355;
-  --grade-mastered-bg: #dde4ff;
-  --grade-mastered-text: #2f47d6;
-  --grade-mastered-ring: #3d5afe;
-  /* Soft drop shadow lifts the white card off the near-white page,
-     as in the reference image. Removed while the card flips (see
-     .study-card.flipping) so it never shows as lines mid-turn. */
-  --card-shadow: 0 12px 30px rgba(35, 41, 70, 0.18);
-  --panel-shadow: 0 6px 24px rgba(35, 41, 70, 0.06), 0 1px 4px rgba(35, 41, 70, 0.04);
-  --radius: 12px;
+  --chip: #eef3ff;
+  --tile-mint: #eef3ff;
+  --tile-mint-text: #4e6fae;
+  --tile-lav: #edf3ff;
+  --tile-lav-text: #6689d4;
+  --tile-red: #f7e7db;
+  --tile-amber: #f7e7db;
+  --tile-amber-text: #be664c;
+  --backdrop: #e8ece5;
+  --ghost: #ffffff;
+  --gold: #c47a3e;
+  --icon-new-bg: #eef3ff;
+  --icon-learning-bg: #f7e7db;
+  --icon-review-bg: #dbe7ff;
+  --card-front: #ffffff;
+  --card-front-word: #6689d4;
+  --card-back: #779be7;
+  --hero-bg: #779be7;
+  --progress-track: #dfe4dc;
+  --nav-hover: #e9ecdf;
+  --grade-bar-bg: #ffffff;
+  --grade-label: #66736c;
+  --card-shadow: 0 6px 18px rgba(78, 111, 174, 0.10), 0 1px 4px rgba(78, 111, 174, 0.06);
+  --panel-shadow: 0 8px 28px rgba(40, 55, 48, 0.07), 0 1px 4px rgba(40, 55, 48, 0.04);
+  --radius: 16px;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface);
   --space-muted: var(--dim);
@@ -104,64 +106,85 @@
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0b0b0d;
-  --surface: #1d1d24;
-  --surface-2: #26262e;
-  --text: #f2f2f5;
-  --text-2: #c9c9d4;
-  --dim: #9a9aa6;
-  --faint: #62626e;
-  --border: #2e2e38;
-  --accent: #5b74ff;
-  --green: #2fbf71;
-  --green-soft: #15402a;
-  --flame: #f5a623;
+  --bg: #0f172a;
+  --sidebar: #111827;
+  --study-bg: #0f172a;
+  --surface: #1f2937;
+  --surface-2: #273449;
+  --text: #f8fafc;
+  --text-2: #e2e8f0;
+  --dim: #cbd5e1;
+  --faint: #94a3b8;
+  --border: #334155;
+  --accent: #779be7;
+  --accent-dark: #a9c2f5;
+  --accent-deep: #a9c2f5;
+  --accent-tint: #273449;
+  --accent-tint-2: #334155;
+  --orange: #e8945a;
+  --orange-deep: #f0b285;
+  --orange-badge-bg: #4a3423;
+  --orange-badge-text: #f0b285;
+  --green: #a9c2f5;
+  --green-soft: #273449;
+  --flame: #e8945a;
   --on-accent: #ffffff;
-  --chip: #262a4d;
-  --tile-mint: #123527;
-  --tile-mint-text: #4ade9e;
-  --tile-lav: #23264d;
-  --tile-lav-text: #93a5ff;
-  --tile-red: #3d1a1e;
-  --tile-amber: #3a2d10;
-  --tile-amber-text: #f5c04e;
-  --backdrop: #101014;
-  --ghost: #1d1d24;
-  --gold: #d8b25c;
-  --icon-new-bg: #14301f;
-  --icon-learning-bg: #33270e;
-  --icon-review-bg: #12283a;
-  --card-thickness: 8px;
-  --card-edge: #3d3d4a;
-  --card-edge-2: #23232b;
-  /* Same principle in dark mode: unified dark-grey pill, no border or
-     tints until pressed, then a bold coloured outline. */
-  --grade-bar-bg: #22222a;
-  --grade-label: #a9a9b8;
-  --grade-unknown-bg: #4d2129;
-  --grade-unknown-text: #ffb3b8;
-  --grade-unknown-ring: #ff6b72;
-  --grade-fuzzy-bg: #4a3710;
-  --grade-fuzzy-text: #ffd27a;
-  --grade-fuzzy-ring: #f5a623;
-  --grade-known-bg: #15402a;
-  --grade-known-text: #7ee2a8;
-  --grade-known-ring: #3ecf6f;
-  --grade-mastered-bg: #27326e;
-  --grade-mastered-text: #b3c0ff;
-  --grade-mastered-ring: #7d92ff;
-  --card-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
-  --panel-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  --chip: #273449;
+  --tile-mint: #273449;
+  --tile-mint-text: #a9c2f5;
+  --tile-lav: #273449;
+  --tile-lav-text: #a9c2f5;
+  --tile-red: #4a3423;
+  --tile-amber: #4a3423;
+  --tile-amber-text: #f0b285;
+  --backdrop: #0b1220;
+  --ghost: #1e293b;
+  --gold: #f0b285;
+  --icon-new-bg: #273449;
+  --icon-learning-bg: #4a3423;
+  --icon-review-bg: #273449;
+  --card-front: #1e293b;
+  --card-front-word: #a9c2f5;
+  --card-back: #3e5d99;
+  --hero-bg: linear-gradient(135deg, #3e5d99, #779be7);
+  --progress-track: #334155;
+  --nav-hover: #1f2937;
+  --grade-bar-bg: #1f2937;
+  --grade-label: #cbd5e1;
+  --card-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  --panel-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
 }
 
-/* All Chinese UI text in 思源黑体； buttons and inputs inherit it. */
+/* All Chinese UI text in 思源黑体； buttons and inputs inherit it.
+   When the interface language is Japanese, the whole UI switches to
+   Source Han Sans JP (document lang is set from the language
+   setting). Vocabulary text is tagged explicitly instead, so JLPT
+   words use the Japanese font even in a Chinese UI and HSK hanzi
+   keeps the Chinese font even in a Japanese UI. */
+/* The page background must cover the whole viewport in both themes:
+   data-theme is mirrored onto <html> (see App), so --bg resolves on
+   html/body too and no white band shows below short pages (e.g. the
+   review page in dark mode). */
+html,
+body {
+  min-height: 100%;
+  background: var(--bg);
+}
+
 body {
   font-family: var(--font-sans);
 }
 
-.jp-serif {
-  font-family: "Hiragino Mincho ProN", "Hiragino Mincho Pro", "Yu Mincho", "YuMincho",
-    "Noto Serif JP", "Songti SC", serif;
+html:lang(ja) body {
+  font-family: var(--font-jp);
+}
+
+.jp-text {
+  font-family: var(--font-jp);
+}
+
+.zh-text {
+  font-family: var(--font-sans);
 }
 
 /* Start-of-study bottom sheet rises over the dimmed card. */
@@ -193,7 +216,6 @@ body {
   user-select: none;
   -webkit-user-select: none;
   perspective: 1200px;
-  perspective-origin: 50% 50%;
   border: 0;
   padding: 0;
   background: none;
@@ -211,124 +233,64 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* True 3D flip, mechanics from the user's reference sample: the
-   inner wrapper rotates around Y over .7s with
-   cubic-bezier(.4,.2,.2,1) when the outer card gets .flipped; front
-   and back faces hide their reverse side. Everything that belongs to
-   the card (speaker, chip, countdown ring) lives inside a
-   face, so it rotates with the card instead of floating static above
-   it. Resetting to the next card's front uses .card-flip-instant so
-   there is no reverse-flip flash. */
+/* Figma flip, exact — nothing else animates the card:
+   .flip-card { perspective: 1200px } (on .study-card above)
+   .flip-inner { transform-style: preserve-3d;
+     transition: transform 600ms cubic-bezier(0.2, 0.75, 0.25, 1) }
+   .is-flipped .flip-inner { transform: rotateY(180deg) }
+   faces absolute inset-0, backface-visibility hidden, back
+   pre-rotated 180deg. No drag translate/tilt, no exit fly-off,
+   no scale, no shadow change, no thickness/edge strips, no
+   visibility swapping: backface-visibility alone hides the
+   turned-away face, exactly as in the Figma example.
+   Resetting to the next card uses .card-flip-instant so the new
+   front never shows during a flip-back. */
 .card-flip {
   position: relative;
   width: 100%;
   height: 100%;
+  transform-origin: center;
   transform-style: preserve-3d;
-  will-change: transform;
-  transition: transform 0.7s cubic-bezier(0.4, 0.2, 0.2, 1);
+  transition: transform 600ms cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 .study-card.flipped .card-flip {
   transform: rotateY(180deg);
 }
+/* After grading, the card keeps flipping the same way to the next
+   card's front: back (180deg) -> edge-on (270deg, word swaps while
+   neither face is readable) -> next front (360deg). Two 300ms legs
+   = the same 600ms total; the first leg eases in toward the edge
+   and the second uses the Figma cubic-bezier to settle, so the
+   rotation reads as one continuous flip. Front -> back above is
+   the exact Figma CSS, untouched. */
+.study-card.flip-to-next-edge .card-flip {
+  transform: rotateY(270deg);
+  transition: transform 300ms cubic-bezier(0.55, 0.06, 0.68, 0.19);
+}
+.study-card.flip-to-next-front .card-flip {
+  transform: rotateY(360deg);
+  transition: transform 300ms cubic-bezier(0.2, 0.75, 0.25, 1);
+}
 .card-flip-instant {
   transition: none;
 }
-.card-flip-instant .card-face {
-  transition: none;
-}
-/* iOS Safari bug: backface-visibility on the face alone does not stop
-   layered children (the absolutely positioned chip/icons row) from
-   bleeding through mirrored onto the other face. So: apply it to every
-   descendant too, lift each face half the card's thickness toward the
-   viewer in its own orientation so depth sorting is unambiguous (and
-   the two faces sit a real card-thickness apart, joined by the
-   .card-edge strips), and — belt and braces — swap face visibility at
-   the flip's midpoint (half of the 0.7s duration), when the card is
-   edge-on and only its edge strip shows. The hidden face and
-   everything in it is then not rendered at all, so nothing can show
-   mirrored or overlap the visible face's icons. */
-.card-face,
-.card-face * {
+.card-face {
   backface-visibility: hidden;
   -webkit-backface-visibility: hidden;
 }
 .card-face {
   position: absolute;
   inset: 0;
-  /* Soft shadow lifts the card off the page at rest. It fades back in
-     over 0.3s once a flip settles (see .flipping below). */
+  /* No scrollbar inside the flip card: face content is sized/clamped
+     to fit the fixed card height on one page. */
+  overflow: hidden;
   box-shadow: var(--card-shadow);
-  transition:
-    visibility 0s linear 0.35s,
-    box-shadow 0.3s ease;
-}
-/* While the card is flipping there is no shadow at all: each face's
-   shadow would otherwise rotate with it and show edge-on as two
-   stray lines either side of the turning card. Removed instantly at
-   flip start; the base rule's 0.3s transition fades it back in after
-   the flip completes. */
-.study-card.flipping .card-face {
-  box-shadow: none;
-  transition:
-    visibility 0s linear 0.35s,
-    box-shadow 0s;
 }
 .card-face-front {
-  transform: rotateY(0deg) translateZ(calc(var(--card-thickness) / 2));
+  transform: rotateY(0deg);
 }
 .card-face-back {
-  transform: rotateY(180deg) translateZ(calc(var(--card-thickness) / 2));
-}
-/* The card's thickness: two edge strips joining the faces along the
-   left and right sides, each as wide as the card is thick and turned
-   90 degrees so it spans the gap between front and back. Mid-flip,
-   when the faces are edge-on and would otherwise disappear to a
-   hairline, one strip faces the viewer and the card reads as a solid
-   object turning over. The symmetric gradient (darker at both rims,
-   lighter in the middle) gives the strip a rounded, card-stock look;
-   it is inset from the top and bottom so it follows the faces' 32px
-   corner radius instead of poking past it. Double-sided on purpose:
-   the left strip shows through the first half of the flip, the right
-   strip through the second.
-
-   The strips exist only for the flip itself, so they are hidden at
-   rest and shown only while .flipping. At rest on the back, the back
-   face sits half the thickness behind the card plane and perspective
-   projects it a hair narrower than the container, while each strip
-   spans the full thickness — left visible, a strip would project as
-   a stray vertical shadow-like line just outside the flipped card's
-   left (and right) edge. Mid-flip the faces are turning away and
-   the strip is the card's edge, so it shows then and only then. */
-.card-edge {
-  visibility: hidden;
-  position: absolute;
-  top: 26px;
-  bottom: 26px;
-  width: var(--card-thickness);
-  border-radius: calc(var(--card-thickness) / 2);
-  background: linear-gradient(
-    90deg,
-    var(--card-edge-2),
-    var(--card-edge) 50%,
-    var(--card-edge-2)
-  );
-  backface-visibility: visible;
-  -webkit-backface-visibility: visible;
-  pointer-events: none;
-}
-.study-card.flipping .card-edge {
-  visibility: visible;
-}
-.card-edge-left {
-  left: calc(var(--card-thickness) / -2);
-  transform: rotateY(90deg);
-}
-.card-edge-right {
-  right: calc(var(--card-thickness) / -2);
-  transform: rotateY(90deg);
-}
-.card-face-off {
-  visibility: hidden;
+  transform: rotateY(180deg);
 }
 /* The card flip always animates, even when the device has Reduce
    Motion on: it is the core interaction the user asked to keep
@@ -378,5 +340,286 @@ body {
 /* Desktop: study card gets a comfortable max width instead of
    stretching across a laptop screen. */
 @media (min-width: 900px) {
-  .study-card { max-width: 720px; margin-inline: auto; }
+  .study-card { max-width: 620px; margin-inline: auto; }
+}
+
+/* Figma design helpers */
+.eyebrow { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.16em; color: var(--faint); }
+.hero-card { background: var(--hero-bg); }
+/* Grading buttons: fade up (staggered via inline animation-delay)
+   when the card flips to its back; each fills with its own colour
+   on hover/focus, lifts, and squashes on press. */
+@keyframes grade-fade-up {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.grade-fade-up {
+  /* backwards (not both): the end state is the natural state, and
+     a forwards fill would override the hover lift transform. */
+  animation: grade-fade-up 320ms cubic-bezier(0.2, 0.75, 0.25, 1) backwards;
+}
+.grade-btn {
+  transition: opacity 180ms ease, background-color 180ms ease,
+    border-color 180ms ease, color 180ms ease,
+    transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1),
+    box-shadow 180ms ease;
+}
+.grade-btn:hover:not(:disabled),
+.grade-btn:focus-visible:not(:disabled) {
+  transform: translateY(-2px);
+}
+.grade-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.96);
+}
+.grade-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.grade-btn-unknown:hover:not(:disabled),
+.grade-btn-unknown:focus-visible:not(:disabled) {
+  background-color: #f8ddd2;
+  border-color: #d9a08f;
+  color: #7c352b;
+  box-shadow: 0 10px 22px rgba(149, 80, 72, 0.28);
+}
+.grade-btn-fuzzy:hover:not(:disabled),
+.grade-btn-fuzzy:focus-visible:not(:disabled) {
+  background-color: #f5ecc8;
+  border-color: #d8c67a;
+  color: #6f5d1f;
+  box-shadow: 0 10px 22px rgba(140, 123, 53, 0.28);
+}
+.grade-btn-known:hover:not(:disabled),
+.grade-btn-known:focus-visible:not(:disabled) {
+  background-color: #dbe7ff;
+  border-color: #9db9ee;
+  color: #4e6fae;
+  box-shadow: 0 10px 22px rgba(102, 137, 212, 0.32);
+}
+.grade-btn-mastered:hover:not(:disabled),
+.grade-btn-mastered:focus-visible:not(:disabled) {
+  background-color: #6689d4;
+  border-color: #6689d4;
+  color: #ffffff;
+  box-shadow: 0 12px 26px rgba(78, 111, 174, 0.42);
+}
+[data-theme="dark"] .grade-btn-unknown:hover:not(:disabled),
+[data-theme="dark"] .grade-btn-unknown:focus-visible:not(:disabled) {
+  background-color: #4a2c28;
+  border-color: #8a5548;
+  color: #f2b8a7;
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+}
+[data-theme="dark"] .grade-btn-fuzzy:hover:not(:disabled),
+[data-theme="dark"] .grade-btn-fuzzy:focus-visible:not(:disabled) {
+  background-color: #453d20;
+  border-color: #8a7a3d;
+  color: #ecd88f;
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+}
+[data-theme="dark"] .grade-btn-known:hover:not(:disabled),
+[data-theme="dark"] .grade-btn-known:focus-visible:not(:disabled) {
+  background-color: #2f4568;
+  border-color: #5b82cf;
+  color: #c7d9fb;
+  box-shadow: 0 10px 22px rgba(0, 0, 0, 0.45);
+}
+[data-theme="dark"] .grade-btn-mastered:hover:not(:disabled),
+[data-theme="dark"] .grade-btn-mastered:focus-visible:not(:disabled) {
+  background-color: #5b82cf;
+  border-color: #5b82cf;
+  color: #ffffff;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.5);
+}
+@media (prefers-reduced-motion: reduce) {
+  .grade-fade-up { animation: none; }
+  .grade-btn { transition: opacity 180ms ease, background-color 180ms ease, border-color 180ms ease, color 180ms ease; }
+  .grade-btn:hover:not(:disabled),
+  .grade-btn:focus-visible:not(:disabled),
+  .grade-btn:active:not(:disabled) { transform: none; }
+}
+
+/* Spelling answer back sits on the blue card: force light text. */
+.spelling-back, .spelling-back p, .spelling-back span { color: #fff; }
+.spelling-back .bg-\[var\(--chip\)\] { background: rgba(255,255,255,0.2); }
+
+/* Favourite star （收藏）: grey outline -> filled gold, with a pop on
+   click. Decorative, so reduced motion keeps the colour change but
+   drops the bounce. */
+.fav-star svg {
+  transition: fill 200ms ease, color 200ms ease;
+}
+@keyframes fav-pop {
+  0% { transform: scale(1) rotate(0deg); }
+  35% { transform: scale(1.4) rotate(14deg); }
+  65% { transform: scale(0.9) rotate(-6deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+.fav-pop {
+  display: inline-flex;
+  animation: fav-pop 450ms cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .fav-pop { animation: none; }
+  .fav-star svg { transition: none; }
+}
+
+/* Study card sizing inside the centred card+hint+buttons group:
+   design height, shrinking on short viewports so the whole group
+   (card, hint, grading/footer) always fits one page. */
+.study-card-sized {
+  height: min(430px, calc(100dvh - 310px));
+  min-height: 260px;
+}
+@media (min-width: 768px) {
+  .study-card-sized {
+    height: min(480px, calc(100dvh - 310px));
+  }
+}
+
+/* Speaker/audio buttons: hover lift + tint, press squash, and a
+   pulse ring + icon wave while the audio plays (.speaker-playing is
+   added on click in App). Decorative: reduced motion drops it. */
+.speaker-btn {
+  transition: transform 160ms ease, background-color 160ms ease,
+    box-shadow 160ms ease, color 160ms ease, filter 160ms ease;
+}
+.speaker-btn:hover {
+  transform: translateY(-1px) scale(1.07);
+  filter: brightness(1.06);
+  box-shadow: 0 6px 16px rgba(119, 155, 231, 0.35);
+}
+.speaker-btn:active {
+  transform: scale(0.9);
+}
+@keyframes speaker-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(119, 155, 231, 0.55); }
+  100% { box-shadow: 0 0 0 14px rgba(119, 155, 231, 0); }
+}
+@keyframes speaker-wave {
+  0%, 100% { transform: scale(1); }
+  30% { transform: scale(1.22) rotate(-6deg); }
+  60% { transform: scale(1.1) rotate(4deg); }
+}
+.speaker-btn.speaker-playing {
+  animation: speaker-pulse 650ms ease-out 2;
+}
+.speaker-btn.speaker-playing svg {
+  animation: speaker-wave 450ms ease-in-out 2;
+}
+
+/* Home clickable elements + primary buttons: consistent hover lift,
+   shadow, chevron/arrow nudge and press squash. */
+.start-btn,
+.hero-secondary-btn,
+.home-entry {
+  transition: transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1),
+    box-shadow 180ms ease, background-color 180ms ease, opacity 180ms ease;
+}
+.start-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px rgba(78, 111, 174, 0.38);
+}
+.start-btn:active:not(:disabled),
+.hero-secondary-btn:active,
+.home-entry:active {
+  transform: translateY(0) scale(0.97);
+}
+.start-arrow {
+  transition: transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+.start-btn:hover:not(:disabled) .start-arrow {
+  transform: translateX(4px);
+}
+.hero-secondary-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.16);
+}
+.home-entry:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 16px 34px rgba(40, 55, 48, 0.13), 0 2px 6px rgba(40, 55, 48, 0.05);
+}
+.home-entry-chevron {
+  transition: transform 180ms cubic-bezier(0.2, 0.75, 0.25, 1), color 180ms ease;
+}
+.home-entry:hover .home-entry-chevron {
+  transform: translateX(4px);
+  color: var(--accent-deep);
+}
+.book-cover {
+  transition: transform 300ms cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+.hero-card:hover .book-cover {
+  transform: rotate(2deg) translateY(-6px) scale(1.03);
+}
+
+/* Completion page: confetti fall + staggered entrance. */
+@keyframes confetti-fall {
+  0% {
+    transform: translate3d(0, -6vh, 0) rotate(0deg);
+    opacity: 1;
+  }
+  85% { opacity: 1; }
+  100% {
+    transform: translate3d(var(--confetti-drift, 0px), 108vh, 0)
+      rotate(var(--confetti-spin, 540deg));
+    opacity: 0;
+  }
+}
+.confetti-piece {
+  position: absolute;
+  top: 0;
+  opacity: 0;
+  animation-name: confetti-fall;
+  animation-timing-function: cubic-bezier(0.25, 0.6, 0.45, 1);
+  animation-fill-mode: forwards;
+  will-change: transform, opacity;
+}
+@keyframes complete-medal-in {
+  0% { transform: scale(0.4) translateY(24px); opacity: 0; }
+  60% { transform: scale(1.08) translateY(-4px); opacity: 1; }
+  100% { transform: scale(1) translateY(0); opacity: 1; }
+}
+.complete-medal {
+  animation: complete-medal-in 650ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+@keyframes complete-rise-in {
+  from { transform: translateY(18px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+.complete-rise {
+  animation: complete-rise-in 500ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .speaker-btn,
+  .start-btn,
+  .hero-secondary-btn,
+  .home-entry,
+  .start-arrow,
+  .home-entry-chevron,
+  .book-cover {
+    transition: none;
+  }
+  .speaker-btn:hover,
+  .speaker-btn:active,
+  .start-btn:hover:not(:disabled),
+  .start-btn:active:not(:disabled),
+  .hero-secondary-btn:hover,
+  .hero-secondary-btn:active,
+  .home-entry:hover,
+  .home-entry:active,
+  .start-btn:hover:not(:disabled) .start-arrow,
+  .home-entry:hover .home-entry-chevron,
+  .hero-card:hover .book-cover {
+    transform: none;
+  }
+  .speaker-btn.speaker-playing,
+  .speaker-btn.speaker-playing svg,
+  .confetti-piece,
+  .complete-medal,
+  .complete-rise {
+    animation: none;
+  }
+  .confetti { display: none; }
 }

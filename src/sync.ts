@@ -163,6 +163,8 @@ export function mergeStores(local: Store, cloud: Store): Store {
     settings: cloud.settings,
     profile: { ...cloud.profile, ...local.profile },
     progress,
+    // Favourites union: starring on either device survives the merge.
+    favourites: [...new Set([...(cloud.favourites ?? []), ...(local.favourites ?? [])])],
     studyDays,
     savedAt: new Date().toISOString(),
   };

@@ -80,6 +80,8 @@ export interface Word {
   knownCount: number;
   unknownCount: number;
   fuzzyCount: number;
+  /** Starred by the user （收藏）; persisted per book+id in the store. */
+  favourite: boolean;
 }
 
 /**
@@ -153,6 +155,8 @@ export interface Overview {
   masteredCount: number;
   progressPct: number;
   partitions: Record<"new" | "learning" | "review" | "mastered", Word[]>;
+  /** Favourite word keys ("BOOK:id"), in the order they were starred. */
+  favourites: string[];
   today: {
     day: string;
     seconds: number;
@@ -198,6 +202,8 @@ export interface Store {
   /** Display profile, synced with the rest of the store. */
   profile?: Profile;
   progress: Record<string, Progress>;
+  /** Favourite word keys ("BOOK:id"); absent in pre-favourites stores. */
+  favourites?: string[];
   studyDays: Record<string, { seconds: number; reviews: number; wordsSeen: number }>;
   // ISO timestamp of the last real change to this store. Cloud sync
   // compares it against the Supabase row to decide which copy is
@@ -222,8 +228,26 @@ export const emptyStore = (): Store => ({
     toneColours: true,
   },
   progress: {},
+  favourites: [],
   studyDays: {},
 });
+
+/** Coerce untrusted favourites into valid, de-duplicated "BOOK:id" keys. */
+export function normalizeFavourites(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry !== "string" || seen.has(entry)) continue;
+    const [book, idText] = entry.split(":");
+    const id = Number(idText);
+    if (!BOOKS.includes(book as Book)) continue;
+    if (!Number.isInteger(id) || id < 1 || id > BOOK_SIZES[book as Book]) continue;
+    seen.add(entry);
+    out.push(entry);
+  }
+  return out;
+}
 
 /** Coerce untrusted JSON (localStorage or the cloud row) into a Store. */
 export function normalizeStore(raw: unknown): Store | null {
@@ -267,6 +291,7 @@ export function normalizeStore(raw: unknown): Store | null {
     settings: mergedSettings,
     ...(Object.keys(profile).length ? { profile } : {}),
     progress,
+    favourites: normalizeFavourites(parsed.favourites),
     studyDays,
     ...(typeof parsed.savedAt === "string" ? { savedAt: parsed.savedAt } : {}),
   };
@@ -326,6 +351,9 @@ export function replaceLocalStore(store: Store, savedAt: string) {
  * progress just because it was opened more recently.
  */
 export function storeHasProgress(store: Store): boolean {
+  // Favourites are user data too: a device that only starred words
+  // must not be treated as empty and overwritten by the cloud copy.
+  if ((store.favourites?.length ?? 0) > 0) return true;
   for (const p of Object.values(store.progress)) {
     if (p.state === "learning" || p.state === "review" || p.state === "mastered") return true;
     if (p.knownCount + p.unknownCount + p.fuzzyCount > 0) return true;
@@ -408,7 +436,7 @@ function loadCatalog(book: Book): Promise<readonly (Tuple | HskTuple)[]> {
   return p;
 }
 
-function toWord(book: Book, index: number, t: Tuple | HskTuple, p?: Progress): Word {
+function toWord(book: Book, index: number, t: Tuple | HskTuple, p?: Progress, favourite = false): Word {
   const base = {
     id: index + 1,
     book,
@@ -418,6 +446,7 @@ function toWord(book: Book, index: number, t: Tuple | HskTuple, p?: Progress): W
     knownCount: p?.knownCount ?? 0,
     unknownCount: p?.unknownCount ?? 0,
     fuzzyCount: p?.fuzzyCount ?? 0,
+    favourite,
   };
   if (bookDirection(book) === "zh") {
     const h = t as HskTuple;
@@ -512,7 +541,7 @@ async function topUpNewWords(store: Store, today: string, book: Book): Promise<W
     p.state = "new";
     p.unlockedDay = today;
     store.progress[progressKey(book, id)] = p;
-    unlocked.push({ ...toWord(book, i, catalog[i]!, p), state: "new", dueAt: null });
+    unlocked.push({ ...toWord(book, i, catalog[i]!, p, (store.favourites ?? []).includes(progressKey(book, id))), state: "new", dueAt: null });
   }
   return unlocked;
 }
@@ -567,7 +596,7 @@ async function getOverview(args: { today: string }): Promise<Overview> {
       queuedCount += 1;
       continue;
     }
-    partitions[state].push(toWord(currentBook, i, catalog[i]!, p));
+    partitions[state].push(toWord(currentBook, i, catalog[i]!, p, (store.favourites ?? []).includes(progressKey(currentBook, i + 1))));
   }
 
   const total = catalog.length;
@@ -605,7 +634,7 @@ async function getOverview(args: { today: string }): Promise<Overview> {
     const seed = `${args.today}:${currentBook}`;
     for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
     const idx = hash % catalog.length;
-    wordOfDay = toWord(currentBook, idx, catalog[idx]!, store.progress[progressKey(currentBook, idx + 1)]);
+    wordOfDay = toWord(currentBook, idx, catalog[idx]!, store.progress[progressKey(currentBook, idx + 1)], (store.favourites ?? []).includes(progressKey(currentBook, idx + 1)));
   }
   return {
     settings: store.settings,
@@ -617,6 +646,7 @@ async function getOverview(args: { today: string }): Promise<Overview> {
     masteredCount,
     progressPct: total ? Math.round((masteredCount / total) * 1000) / 10 : 0,
     partitions,
+    favourites: [...(store.favourites ?? [])],
     today: {
       day: args.today,
       seconds: todayRow?.seconds ?? 0,
@@ -797,6 +827,149 @@ async function importN3Deck(args: { today: string }) {
   };
 }
 
+/* --------------------------- Favourites --------------------------- */
+// Starred words （收藏）, keyed "BOOK:id" in the synced store, so they
+// follow the account like progress/settings; guests keep them in
+// localStorage. Order is the order they were starred.
+
+async function toggleFavourite(args: {
+  book: Book;
+  wordId: number;
+}): Promise<{ favourite: boolean; favourites: string[] }> {
+  const store = loadStore();
+  const key = progressKey(args.book, args.wordId);
+  const favourites = normalizeFavourites(store.favourites);
+  const at = favourites.indexOf(key);
+  const favourite = at === -1;
+  if (favourite) favourites.push(key);
+  else favourites.splice(at, 1);
+  store.favourites = favourites;
+  saveStore(store);
+  return { favourite, favourites: [...favourites] };
+}
+
+/** Every favourite word across all books, most recently starred last. */
+async function listFavourites(): Promise<Word[]> {
+  const store = loadStore();
+  const favourites = normalizeFavourites(store.favourites);
+  const byBook = new Map<Book, number[]>();
+  for (const key of favourites) {
+    const [book, idText] = key.split(":");
+    const ids = byBook.get(book as Book) ?? [];
+    ids.push(Number(idText));
+    byBook.set(book as Book, ids);
+  }
+  const words = new Map<string, Word>();
+  await Promise.all(
+    [...byBook.entries()].map(async ([book, ids]) => {
+      const catalog = await loadCatalog(book);
+      for (const id of ids) {
+        const tuple = catalog[id - 1];
+        if (tuple) {
+          words.set(
+            progressKey(book, id),
+            toWord(book, id - 1, tuple, store.progress[progressKey(book, id)], true),
+          );
+        }
+      }
+    }),
+  );
+  return favourites
+    .map((key) => words.get(key))
+    .filter((w): w is Word => Boolean(w));
+}
+
+/* ------------------------- Dictionary search ------------------------- */
+// Search ONLY within the bundled JLPT N5-N1 + HSK1-6 catalogs
+// (~16k words). Catalogs stay lazy: nothing here runs until the
+// dictionary tab first opens (prepareDictionary), after which the
+// per-book chunks are cached by loadCatalog like everywhere else.
+
+export type DictionaryScope = "all" | "jlpt" | "hsk";
+export interface DictionarySearchResult {
+  /** Total matches before the result cap. */
+  total: number;
+  /** Top matches, exact > prefix > contains, capped. */
+  results: Word[];
+}
+const DICTIONARY_RESULT_CAP = 50;
+
+/** Load every book catalog once (first dictionary open). */
+async function prepareDictionary(): Promise<{ total: number }> {
+  const catalogs = await Promise.all(BOOKS.map((book) => loadCatalog(book)));
+  return { total: catalogs.reduce((sum, c) => sum + c.length, 0) };
+}
+
+/** Katakana -> hiragana so the two scripts match interchangeably. */
+const toHiragana = (s: string) =>
+  s.replace(/[ァ-ヶ]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+
+/** Latin form for romaji/pinyin matching: lowercase, tone marks and
+ * spacing/punctuation removed, ü folded to u (also matches "v" input
+ * via the query side below). */
+const normalizeLatin = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ü/g, "u")
+    .replace(/[\s'’\-·.]/g, "");
+
+/** 0 exact, 1 prefix, 2 contains, Infinity no match. */
+function matchKind(field: string, query: string): number {
+  if (!field || !query) return Infinity;
+  if (field === query) return 0;
+  if (field.startsWith(query)) return 1;
+  if (field.includes(query)) return 2;
+  return Infinity;
+}
+
+async function searchDictionary(args: {
+  query: string;
+  scope: DictionaryScope;
+}): Promise<DictionarySearchResult> {
+  const raw = args.query.trim().toLowerCase();
+  if (!raw) return { total: 0, results: [] };
+  const kanaQuery = toHiragana(raw);
+  const latinQuery = normalizeLatin(raw);
+  // Pinyin typed with v for ü (nv = nü) should still match.
+  const latinQueryV = latinQuery.replace(/v/g, "u");
+  const books = BOOKS.filter(
+    (book) =>
+      args.scope === "all" ||
+      (args.scope === "hsk") === (bookDirection(book) === "zh"),
+  );
+  const store = loadStore();
+  const scored: { word: Word; score: number; bookIndex: number }[] = [];
+  await Promise.all(
+    books.map(async (book, bookIndex) => {
+      const catalog = await loadCatalog(book);
+      for (let i = 0; i < catalog.length; i++) {
+        const word = toWord(book, i, catalog[i]!, store.progress[progressKey(book, i + 1)], (store.favourites ?? []).includes(progressKey(book, i + 1)));
+        // Field priority: headword, reading, romanization, meaning.
+        const fields: [number, number][] = [
+          [0, Math.min(matchKind(word.headword.toLowerCase(), raw), matchKind(toHiragana(word.headword), kanaQuery))],
+          [1, Math.min(matchKind(toHiragana(word.reading), kanaQuery), matchKind(normalizeLatin(word.reading), latinQuery))],
+          [2, Math.min(matchKind(normalizeLatin(word.romanization), latinQuery), matchKind(normalizeLatin(word.romanization), latinQueryV))],
+          [3, matchKind(word.meaning.toLowerCase(), raw)],
+        ];
+        let best = Infinity;
+        for (const [priority, kind] of fields) {
+          if (kind !== Infinity) best = Math.min(best, kind * 10 + priority);
+        }
+        if (best !== Infinity) scored.push({ word, score: best, bookIndex });
+      }
+    }),
+  );
+  scored.sort(
+    (a, b) => a.score - b.score || a.bookIndex - b.bookIndex || a.word.id - b.word.id,
+  );
+  return {
+    total: scored.length,
+    results: scored.slice(0, DICTIONARY_RESULT_CAP).map((s) => s.word),
+  };
+}
+
 export const api = {
   getOverview,
   selectBook,
@@ -804,6 +977,10 @@ export const api = {
   updateSettings,
   recordStudy,
   importN3Deck,
+  prepareDictionary,
+  searchDictionary,
+  toggleFavourite,
+  listFavourites,
 };
 
 export type ApiResponse<T, K extends keyof T> = T[K] extends (
