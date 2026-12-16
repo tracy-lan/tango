@@ -76,9 +76,13 @@ await page.getByRole("button", { name: /首页/ }).first().click();
 await page.getByText("开始学习").waitFor({ timeout: 5000 });
 check("desktop sidebar no stats", (await page.getByRole("button", { name: /统计/ }).count()) === 0);
 check("sidebar spelling tab", await page.getByRole("button", { name: "拼写练习", exact: true }).isVisible());
-// Spelling tab actually opens (regression: blank page): card + input
-// visible with a non-zero card box, then exit back home.
+// Spelling tab opens the setup sheet (pool/count/pick), then start
+// shows card + input with a non-zero card box, then exit back home.
 await page.getByRole("button", { name: "拼写练习", exact: true }).click();
+await page.getByText("选择拼写内容").waitFor({ timeout: 10000 });
+check("spelling setup pools", await page.getByRole("button", { name: /已学词/ }).isVisible());
+check("spelling setup counts", await page.getByRole("button", { name: "全部", exact: true }).isVisible());
+await page.getByRole("button", { name: /开始拼写/ }).click();
 await page.locator("#spelling-input").waitFor({ timeout: 10000 });
 check("spelling card shows", await page.getByText(/根据中文，写出日语/).isVisible());
 const spellCard = await page.evaluate(() => {
@@ -94,13 +98,18 @@ await page.getByRole("button", { name: "词典", exact: true }).click();
 await page.getByPlaceholder(/搜索假名/).fill("おもいで");
 await page.getByText("思い出").first().waitFor({ timeout: 10000 });
 check("dictionary finds 思い出 by kana", await page.getByText("回忆").first().isVisible());
-await page.getByRole("button", { name: /展开 思い出/ }).click();
-check("dictionary detail expands", await page.getByText(/この写真は/).isVisible());
+await page.getByRole("button", { name: /查看 思い出 的词典详情/ }).click();
+check("dictionary detail page opens", await page.getByText(/この写真は/).isVisible());
+check("dictionary detail back button", await page.getByRole("button", { name: /返回词典/ }).isVisible());
 // Favourite star: toggles pressed + gold fill in dictionary rows.
 const favStar = page.getByRole("button", { name: /收藏 思い出/ }).first();
 await favStar.click();
 check("dictionary star favourites", (await favStar.getAttribute("aria-pressed")) === "true");
 check("star fills gold", await favStar.evaluate((el) => el.querySelector("svg")?.getAttribute("fill") === "#f5c518"));
+await page.getByRole("button", { name: /返回词典/ }).click();
+check("dictionary back preserves search", await page.getByPlaceholder(/搜索假名/).inputValue() === "おもいで");
+await page.getByRole("button", { name: /首页/ }).filter({ visible: true }).first().click();
+await page.getByText("开始学习").filter({ visible: true }).first().waitFor({ timeout: 5000 });
 check("sidebar bottom profile card", await page.getByText("查看个人资料").isVisible());
 check("no daily quote in sidebar", (await page.getByText("每日一言").count()) === 0);
 // Home boxes aligned: weekly progress card vs right quick-entry column.
@@ -128,6 +137,8 @@ check("dark html/body bg", darkBg.theme === "dark" && darkBg.html === darkBg.bod
 await page.setViewportSize({ width: 390, height: 844 });
 await page.getByRole("button", { name: /首页/ }).filter({ visible: true }).first().click();
 await page.getByText("开始学习").filter({ visible: true }).first().click();
+check("start sheet mode choice", await page.getByRole("button", { name: "无限模式" }).isVisible());
+await page.getByRole("button", { name: "开始", exact: true }).click();
 await page.waitForTimeout(6500);
 const frontVisible = await page.getByText("点击查看答案").isVisible().catch(() => false);
 check("card does not auto-flip (no timer)", frontVisible);
