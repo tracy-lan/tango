@@ -74,6 +74,16 @@ press, spring overshoot easing, progress shine, streak-flame pulse,
 tab-icon bounce, hero-book wiggle; reduced-motion respected) in
 the existing Figma palette — inspiration only, no third-party
 assets.
+拼音 (pinyin chart, Chinese direction only — nav entry and home card
+appear while an HSK book is current): centred header, big chunky
+开始学拼音 button, then 声调 (mā má mǎ mà ma), 声母 (23 initials) and
+韵母 (24 finals) tile sections; tapping a tile plays its cmn syllable
+recording (TTS fallback), and each tile carries a mastery bar.
+开始学拼音 runs a 10-question hear-and-choose round (same-section
+distractors, weighted toward unmastered tiles) whose answers fill
+the bars — 5 correct masters a tile. Progress persists per tile in
+the synced store (`src/pinyin.ts`, tested by
+`scripts/test-pinyin.mjs`).
 收藏 (favourites): a clickable star on the study card (front and
 back), dictionary rows, and 复习/已学词汇/错词本 list rows fills gold
 (#f5c518) with a pop animation; favourites persist per book+word in
