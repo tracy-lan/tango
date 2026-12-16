@@ -46,8 +46,34 @@ subset package on jsDelivr) for Japanese UI and JLPT vocabulary.
 (~16k words; catalogs lazy-load on first open): kana/kanji/romaji/
 Chinese meaning and hanzi/pinyin (tone-insensitive)/Japanese meaning,
 hiragana/katakana interchangeable, exact > prefix > contains ranking,
-全部/JLPT/HSK filter, book + study-status badges, tap to expand
-POS/pitch-or-tone/example, real pronunciation audio.
+全部/JLPT/HSK filter, book + study-status badges, real pronunciation
+audio. Tapping a result opens a separate dictionary detail page:
+headword/reading/meaning, POS, pitch accent or tone, study status,
+favourite star; Japanese verbs show 自动词/他动词 prominently plus a
+conjugation table （辞書/ます/て/た/ない/ば/意志/可能/受身/使役， derived
+from the POS verb class in `src/conjugation.ts`), adjectives their
+forms; examples are the deck example, the same headword's examples
+from other books, and clearly-labelled template practice sentences
+built from the conjugated forms. Back preserves the search.
+开始学习 opens a start sheet with 今日学习计划 (daily goal) vs
+无限模式 (no cap: due reviews interleaved with every not-yet-studied
+word in the book, until the whole book is studied; exit anytime,
+progress saved per card). Both modes interleave due reviews with new
+words (review, new, review, new… — `src/sessionQueue.ts`), so new
+vocabulary is always introduced while any is available; 不认识
+reoccurs after 3 cards and 模糊 after 8 (max twice per session).
+拼写练习 opens a setup sheet first: source pool （已学词 / 待复习 /
+错词本 / 收藏 / 今日新词 / 当前词书全部， with counts), session size
+(5/10/20/30/50/全部）, shuffle toggle, and optional hand-picking
+(searchable checklist, select-shown/clear; count caps how many of
+the picks test) — `src/spellingSetup.ts`, tested by
+`scripts/test-spelling-setup.mjs`. Favourites pools can span books;
+each word is tested in its own direction. Interaction feel is
+tactile/game-like (chunky bottom-edge buttons that compress on
+press, spring overshoot easing, progress shine, streak-flame pulse,
+tab-icon bounce, hero-book wiggle; reduced-motion respected) in
+the existing Figma palette — inspiration only, no third-party
+assets.
 收藏 (favourites): a clickable star on the study card (front and
 back), dictionary rows, and 复习/已学词汇/错词本 list rows fills gold
 (#f5c518) with a pop animation; favourites persist per book+word in
