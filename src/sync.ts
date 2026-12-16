@@ -30,6 +30,7 @@ import {
   type Store,
 } from "./api";
 import { loadSupabase, supabaseConfigured } from "./supabase";
+import { mergePinyinProgress } from "./pinyin";
 
 export type OAuthProvider = "github" | "discord";
 export type SyncStatus = "unconfigured" | "checking" | "signed-out" | "syncing" | "synced" | "error";
@@ -165,6 +166,8 @@ export function mergeStores(local: Store, cloud: Store): Store {
     progress,
     // Favourites union: starring on either device survives the merge.
     favourites: [...new Set([...(cloud.favourites ?? []), ...(local.favourites ?? [])])],
+    // Pinyin mastery: per-tile max, practice on either device survives.
+    pinyin: mergePinyinProgress(cloud.pinyin ?? {}, local.pinyin ?? {}),
     studyDays,
     savedAt: new Date().toISOString(),
   };

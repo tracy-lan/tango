@@ -952,3 +952,35 @@ html:lang(ja) body {
     animation: none;
   }
 }
+
+/* Pinyin chart tiles + sky CTA (Duolingo-inspired chart, own palette):
+   chunky outline tiles that squash on press; in dark mode the surface
+   and border tokens already give the deep teal-black screenshot vibe. */
+.pinyin-tile {
+  box-shadow: 0 3px 0 var(--edge-soft);
+  transition: transform 140ms var(--spring), box-shadow 140ms ease,
+    background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.pinyin-tile:hover:not(:disabled) {
+  transform: translateY(-2px) scale(1.03);
+  border-color: #38b6e3;
+  box-shadow: 0 5px 0 var(--edge-soft);
+}
+.pinyin-tile:active:not(:disabled) {
+  transform: translateY(2px) scale(0.97);
+  box-shadow: 0 1px 0 var(--edge-soft);
+}
+.pinyin-cta {
+  box-shadow: 0 5px 0 #1d8fc1, 0 10px 22px rgba(56, 182, 227, 0.35);
+}
+.pinyin-cta:hover:not(:disabled) {
+  box-shadow: 0 7px 0 #1d8fc1, 0 16px 30px rgba(56, 182, 227, 0.42);
+}
+.pinyin-cta:active:not(:disabled) {
+  box-shadow: 0 1px 0 #1d8fc1, 0 4px 10px rgba(56, 182, 227, 0.3);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pinyin-tile { transition: none; }
+  .pinyin-tile:hover:not(:disabled),
+  .pinyin-tile:active:not(:disabled) { transform: none; }
+}

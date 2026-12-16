@@ -13,6 +13,12 @@
 // Scheduling/quota semantics are ported 1:1 from server/src/actions.ts.
 
 import type { Direction, UiLanguage } from "./i18n";
+import {
+  applyPinyinResult,
+  isPinyinItemId,
+  normalizePinyinProgress,
+  type PinyinProgress,
+} from "./pinyin";
 
 export type JlptBook = "N5" | "N4" | "N3" | "N2" | "N1";
 export type HskBook = "HSK1" | "HSK2" | "HSK3" | "HSK4" | "HSK5" | "HSK6";
@@ -157,6 +163,8 @@ export interface Overview {
   partitions: Record<"new" | "learning" | "review" | "mastered", Word[]>;
   /** Favourite word keys ("BOOK:id"), in the order they were starred. */
   favourites: string[];
+  /** Pinyin chart mastery per tile id (HSK direction). */
+  pinyin: PinyinProgress;
   today: {
     day: string;
     seconds: number;
@@ -204,6 +212,8 @@ export interface Store {
   progress: Record<string, Progress>;
   /** Favourite word keys ("BOOK:id"); absent in pre-favourites stores. */
   favourites?: string[];
+  /** Pinyin practice counts per tile id; absent in older stores. */
+  pinyin?: PinyinProgress;
   studyDays: Record<string, { seconds: number; reviews: number; wordsSeen: number }>;
   // ISO timestamp of the last real change to this store. Cloud sync
   // compares it against the Supabase row to decide which copy is
@@ -229,6 +239,7 @@ export const emptyStore = (): Store => ({
   },
   progress: {},
   favourites: [],
+  pinyin: {},
   studyDays: {},
 });
 
@@ -292,6 +303,7 @@ export function normalizeStore(raw: unknown): Store | null {
     ...(Object.keys(profile).length ? { profile } : {}),
     progress,
     favourites: normalizeFavourites(parsed.favourites),
+    pinyin: normalizePinyinProgress(parsed.pinyin),
     studyDays,
     ...(typeof parsed.savedAt === "string" ? { savedAt: parsed.savedAt } : {}),
   };
@@ -354,6 +366,7 @@ export function storeHasProgress(store: Store): boolean {
   // Favourites are user data too: a device that only starred words
   // must not be treated as empty and overwritten by the cloud copy.
   if ((store.favourites?.length ?? 0) > 0) return true;
+  if (Object.keys(store.pinyin ?? {}).length > 0) return true;
   for (const p of Object.values(store.progress)) {
     if (p.state === "learning" || p.state === "review" || p.state === "mastered") return true;
     if (p.knownCount + p.unknownCount + p.fuzzyCount > 0) return true;
@@ -647,6 +660,7 @@ async function getOverview(args: { today: string }): Promise<Overview> {
     progressPct: total ? Math.round((masteredCount / total) * 1000) / 10 : 0,
     partitions,
     favourites: [...(store.favourites ?? [])],
+    pinyin: normalizePinyinProgress(store.pinyin),
     today: {
       day: args.today,
       seconds: todayRow?.seconds ?? 0,
@@ -879,6 +893,26 @@ async function listFavourites(): Promise<Word[]> {
     .filter((w): w is Word => Boolean(w));
 }
 
+/* --------------------------- Pinyin chart --------------------------- */
+// Tone/initial/final mastery for the Chinese direction, keyed by tile
+// id ("tone:1", "initial:zh", "final:ang") in the synced store.
+
+async function recordPinyin(args: {
+  id: string;
+  correct: boolean;
+}): Promise<{ pinyin: PinyinProgress }> {
+  const store = loadStore();
+  if (isPinyinItemId(args.id)) {
+    store.pinyin = applyPinyinResult(
+      normalizePinyinProgress(store.pinyin),
+      args.id,
+      args.correct,
+    );
+    saveStore(store);
+  }
+  return { pinyin: normalizePinyinProgress(store.pinyin) };
+}
+
 /* ------------------------- Dictionary search ------------------------- */
 // Search ONLY within the bundled JLPT N5-N1 + HSK1-6 catalogs
 // (~16k words). Catalogs stay lazy: nothing here runs until the
@@ -1004,6 +1038,7 @@ export const api = {
   searchDictionary,
   toggleFavourite,
   listFavourites,
+  recordPinyin,
 };
 
 export type ApiResponse<T, K extends keyof T> = T[K] extends (

@@ -19,6 +19,7 @@ import {
   Hand,
   Home,
   Keyboard,
+  Languages,
   Lightbulb,
   LogOut,
   NotebookPen,
@@ -54,7 +55,20 @@ import {
   type SpellingPoolKind,
 } from "./spellingSetup";
 import { adjectiveForms, conjugateVerb, parseVerb } from "./conjugation";
-import { cmnSyllableUrls, cmnWordUrls, hanziTones } from "./cmnAudio";
+import { cmnSyllableStemUrls, cmnSyllableUrls, cmnWordUrls, hanziTones } from "./cmnAudio";
+import {
+  PINYIN_FINAL_ROWS,
+  PINYIN_INITIAL_ROWS,
+  PINYIN_ITEMS,
+  PINYIN_TONES,
+  applyPinyinResult,
+  buildPinyinQuestion,
+  pinyinMasteredCount,
+  pinyinMastery,
+  type PinyinItem,
+  type PinyinProgress,
+  type PinyinQuestion,
+} from "./pinyin";
 import {
   getAuthState,
   initAuth,
@@ -385,6 +399,13 @@ function playWordAudio(word: Word) {
   void playRecording(word.audioFile, word.kana);
 }
 
+/** Pinyin tile: cmn syllable recording first, zh TTS fallback. */
+async function playPinyinItem(item: PinyinItem) {
+  wordAudioToken += 1;
+  const result = await playAudioUrls(cmnSyllableStemUrls(item.audioStem));
+  if (result === "failed") speakChinese(item.ttsHanzi);
+}
+
 function playExampleAudio(word: Word) {
   if (word.direction === "zh") {
     if (word.example) speakChinese(word.example);
@@ -689,7 +710,10 @@ type View =
   // 拼写练习： see the Chinese meaning, type the Japanese word.
   | { kind: "spelling" }
   // 词典： search within the JLPT + HSK books only.
-  | { kind: "dictionary" };
+  | { kind: "dictionary" }
+  // 拼音： tone/initial/final chart + listen-and-choose practice
+  // (Chinese direction only; nav entry hidden for JLPT books).
+  | { kind: "pinyin" };
 
 /**
  * Never a blank page: if a view throws while rendering (or, in the
@@ -886,12 +910,14 @@ export function App() {
         </ViewErrorBoundary>
       ) : (
         <>
-          <Sidebar view={view} auth={auth} t={t} onOpen={(v) => setView(v)} />
+          <Sidebar view={view} auth={auth} t={t} showPinyin={bookDirection(data.settings.currentBook) === "zh"} onOpen={(v) => setView(v)} />
           <div className="min-h-dvh bg-[var(--bg)] lg:ml-[248px]">
             {view.kind === "me" ? (
               <MeView data={data} today={today} auth={auth} t={t} lang={lang} theme={theme} onThemeChange={setThemeOverride} onLanguageChange={setLangOverride} />
             ) : view.kind === "review" ? (
               <ReviewView data={data} today={today} t={t} theme={theme} onThemeChange={setThemeOverride} onOpen={(v) => setView(v)} />
+            ) : view.kind === "pinyin" ? (
+              <PinyinView data={data} today={today} t={t} theme={theme} onThemeChange={setThemeOverride} />
             ) : view.kind === "dictionary" ? (
               <DictionaryView data={data} today={today} t={t} theme={theme} onThemeChange={setThemeOverride} onOpen={(v) => setView(v)} />
             ) : view.kind === "wordList" ? (
@@ -908,7 +934,7 @@ export function App() {
               <HomeView data={data} today={today} auth={auth} t={t} lang={lang} theme={theme} onOpen={(v) => setView(v)} onThemeChange={setThemeOverride} onLanguageChange={setLangOverride} />
             )}
           </div>
-          <BottomNav view={view} t={t} onOpen={(v) => setView(v)} />
+          <BottomNav view={view} t={t} showPinyin={bookDirection(data.settings.currentBook) === "zh"} onOpen={(v) => setView(v)} />
         </>
       )}
     </div>
@@ -1177,6 +1203,34 @@ function HomeView({
           </div>
         </div>
       </section>
+
+      {/* Pinyin entry (Chinese direction): tone/initial/final chart */}
+      {bookDirection(currentBook) === "zh" && (
+        <button
+          type="button"
+          onClick={() => onOpen({ kind: "pinyin" })}
+          aria-label={`${t.navPinyin}，${t.pinyinHomeSub}`}
+          className="home-entry mt-4 flex w-full items-center gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 text-left shadow-[var(--panel-shadow)]"
+        >
+          <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#e1f3fb] text-[#1d8fc1]">
+            <Languages size={21} aria-hidden="true" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-base font-semibold">{t.pinyinTitle}</span>
+            <span className="mt-0.5 block text-sm text-[var(--dim)]">
+              {t.pinyinHomeSub} · {t.pinyinOverall(pinyinMasteredCount(data.pinyin), PINYIN_ITEMS.length)}
+            </span>
+          </span>
+          <span aria-hidden="true" className="hidden shrink-0 gap-1.5 sm:flex">
+            {PINYIN_TONES.map((item) => (
+              <span key={item.id} className="rounded-lg bg-[var(--accent-tint)] px-2 py-1 text-sm font-semibold text-[var(--accent-deep)]">
+                {item.label}
+              </span>
+            ))}
+          </span>
+          <ChevronRight size={20} aria-hidden="true" className="home-entry-chevron shrink-0 text-[var(--faint)]" />
+        </button>
+      )}
 
       {/* Stat cards */}
       <section aria-label={t.bookStatsAria} className="mt-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
@@ -2216,11 +2270,12 @@ function SettingsPanel({
 
 /* ------------------------- Navigation / pages ------------------------- */
 
-type NavKind = "home" | "review" | "spelling" | "dictionary" | "me";
+type NavKind = "home" | "review" | "spelling" | "pinyin" | "dictionary" | "me";
 const NAV_ITEMS: { kind: NavKind; icon: typeof Home }[] = [
   { kind: "home", icon: Home },
   { kind: "review", icon: RotateCcw },
   { kind: "spelling", icon: Keyboard },
+  { kind: "pinyin", icon: Languages },
   { kind: "dictionary", icon: BookMarked },
   { kind: "me", icon: User },
 ];
@@ -2232,9 +2287,11 @@ function navLabel(t: Strings, kind: NavKind): string {
       ? t.navReview
       : kind === "spelling"
         ? t.spelling
-        : kind === "dictionary"
-          ? t.dictionary
-          : t.navProfileSettings;
+        : kind === "pinyin"
+          ? t.navPinyin
+          : kind === "dictionary"
+            ? t.dictionary
+            : t.navProfileSettings;
 }
 function navLabelShort(t: Strings, kind: NavKind): string {
   return kind === "spelling" ? t.navSpellingShort : kind === "me" ? t.navMe : navLabel(t, kind);
@@ -2250,11 +2307,14 @@ function Sidebar({
   view,
   auth,
   t,
+  showPinyin,
   onOpen,
 }: {
   view: View;
   auth: AuthState;
   t: Strings;
+  /** 拼音 entry only while learning Chinese (HSK book). */
+  showPinyin: boolean;
   onOpen: (v: View) => void;
 }) {
   const user = auth.user;
@@ -2266,7 +2326,7 @@ function Sidebar({
         <Logo />
       </button>
       <nav aria-label="Tango" className="mt-10 flex flex-col gap-1.5">
-        {NAV_ITEMS.filter((item) => item.kind !== "me").map((item) => {
+        {NAV_ITEMS.filter((item) => item.kind !== "me" && (showPinyin || item.kind !== "pinyin")).map((item) => {
           const active = navActive(view, item.kind);
           const Icon = item.icon;
           return (
@@ -2326,15 +2386,26 @@ function Sidebar({
   );
 }
 
-function BottomNav({ view, t, onOpen }: { view: View; t: Strings; onOpen: (v: View) => void }) {
+function BottomNav({
+  view,
+  t,
+  showPinyin,
+  onOpen,
+}: {
+  view: View;
+  t: Strings;
+  showPinyin: boolean;
+  onOpen: (v: View) => void;
+}) {
+  const items = NAV_ITEMS.filter((item) => showPinyin || item.kind !== "pinyin");
   return (
     <nav
       aria-label="Tango"
       className="fixed inset-x-3 bottom-3 z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[0_14px_36px_rgba(78,111,174,0.18)] lg:hidden"
       style={{ marginBottom: "env(safe-area-inset-bottom)" }}
     >
-      <div className="grid grid-cols-5 px-1.5 py-1.5">
-        {NAV_ITEMS.map((item) => {
+      <div className={`grid px-1.5 py-1.5 ${items.length > 5 ? "grid-cols-6" : "grid-cols-5"}`}>
+        {items.map((item) => {
           const active = navActive(view, item.kind);
           const Icon = item.icon;
           return (
@@ -2387,6 +2458,374 @@ function dateLine(lang: UiLanguage): string {
     month: "long",
     day: "numeric",
   }).format(new Date());
+}
+
+/* ------------------------------ Pinyin ------------------------------ */
+/*
+ * 拼音 chart for the Chinese direction, modelled on the Duolingo
+ * pinyin screen the user shared (inspiration only): centred header,
+ * one big chunky start button, then 声调 / 声母 / 韵母 sections of
+ * tappable tiles, each with a mastery bar under its label. Tapping a
+ * tile plays its recording; 开始学拼音 runs a 10-question
+ * hear-and-choose round whose answers fill the tile bars (persisted
+ * in the synced store via api.recordPinyin).
+ */
+
+const PINYIN_ROUND_SIZE = 10;
+
+function PinyinTile({
+  item,
+  sub,
+  progress,
+  t,
+  onPlay,
+}: {
+  item: PinyinItem;
+  sub: string;
+  progress: PinyinProgress;
+  t: Strings;
+  onPlay: (item: PinyinItem) => void;
+}) {
+  const mastery = pinyinMastery(progress, item.id);
+  return (
+    <button
+      type="button"
+      onClick={() => onPlay(item)}
+      aria-label={t.pinyinTileAria(item.label, Math.round(mastery * 100))}
+      className="pinyin-tile flex min-h-[76px] flex-col items-center justify-center gap-0.5 rounded-2xl border-2 border-[var(--border)] bg-[var(--surface)] px-1 py-2.5"
+    >
+      <span className="text-lg font-semibold leading-tight text-[var(--text)]">{item.label}</span>
+      <span className="text-xs leading-tight text-[var(--faint)]">{sub}</span>
+      <span
+        aria-hidden="true"
+        className="mt-1.5 h-1.5 w-4/5 overflow-hidden rounded-full bg-[var(--progress-track)]"
+      >
+        <span
+          className="progress-fill block h-full rounded-full bg-[#38b6e3]"
+          style={{ width: `${mastery * 100}%` }}
+        />
+      </span>
+    </button>
+  );
+}
+
+function PinyinSection({
+  title,
+  desc,
+  rows,
+  progress,
+  t,
+  onPlay,
+  subFor,
+}: {
+  title: string;
+  desc: string;
+  rows: PinyinItem[][];
+  progress: PinyinProgress;
+  t: Strings;
+  onPlay: (item: PinyinItem) => void;
+  subFor: (item: PinyinItem) => string;
+}) {
+  return (
+    <section aria-label={title} className="border-t border-[var(--border)] py-7">
+      <h2 className="text-xl font-bold tracking-tight">{title}</h2>
+      <p className="mt-1 text-[15px] text-[var(--ink-2)]">{desc}</p>
+      <div className="mt-5 flex flex-col gap-2.5">
+        {rows.map((row, i) => (
+          <div
+            key={i}
+            className="grid gap-2.5"
+            style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
+          >
+            {row.map((item) => (
+              <PinyinTile
+                key={item.id}
+                item={item}
+                sub={subFor(item)}
+                progress={progress}
+                t={t}
+                onPlay={onPlay}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PinyinView({
+  data,
+  today,
+  t,
+  theme,
+  onThemeChange,
+}: {
+  data: Overview;
+  today: string;
+  t: Strings;
+  theme: Appearance;
+  onThemeChange: (t: Appearance | null) => void;
+}) {
+  const queryClient = useQueryClient();
+  // Local copy so tile bars update instantly; the mutation persists
+  // to the synced store and the overview refetch reconciles.
+  const [progress, setProgress] = useState<PinyinProgress>(data.pinyin);
+  useEffect(() => setProgress(data.pinyin), [data.pinyin]);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+
+  const record = useMutation({
+    mutationFn: (args: { id: string; correct: boolean }) => api.recordPinyin(args),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["overview", today] }),
+  });
+
+  const play = useCallback((item: PinyinItem) => {
+    setPlayingId(item.id);
+    void playPinyinItem(item);
+    window.setTimeout(() => setPlayingId((id) => (id === item.id ? null : id)), 900);
+  }, []);
+
+  /* Practice round state */
+  const [mode, setMode] = useState<"chart" | "practice" | "done">("chart");
+  const [question, setQuestion] = useState<PinyinQuestion | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [answered, setAnswered] = useState(0);
+  const [score, setScore] = useState(0);
+
+  const nextQuestion = useCallback(
+    (from: PinyinProgress, excludeId?: string) => {
+      const q = buildPinyinQuestion(from, Math.random, excludeId);
+      setQuestion(q);
+      setPicked(null);
+      play(q.answer);
+    },
+    [play],
+  );
+
+  const startRound = () => {
+    primeSound();
+    setAnswered(0);
+    setScore(0);
+    setMode("practice");
+    nextQuestion(progress);
+  };
+
+  const pick = (item: PinyinItem) => {
+    if (!question || picked) return;
+    const correct = item.id === question.answer.id;
+    setPicked(item.id);
+    setAnswered((n) => n + 1);
+    if (correct) {
+      setScore((n) => n + 1);
+      playCorrectSound();
+    }
+    setProgress((prev) => applyPinyinResult(prev, question.answer.id, correct));
+    record.mutate({ id: question.answer.id, correct });
+    play(question.answer);
+  };
+
+  const advance = () => {
+    if (!question) return;
+    if (answered >= PINYIN_ROUND_SIZE) {
+      setMode("done");
+      playCelebrationSound();
+    } else {
+      nextQuestion(progress, question.answer.id);
+    }
+  };
+
+  const mastered = pinyinMasteredCount(progress);
+
+  if (mode !== "chart") {
+    const done = mode === "done";
+    return (
+      <main className={pageMainClass}>
+        <div className="mx-auto w-full max-w-xl">
+          <div className="flex items-center justify-between gap-4">
+            <h1 className="text-2xl font-bold tracking-tight">{t.pinyinPracticeTitle}</h1>
+            <AppearanceToggle data={data} today={today} t={t} theme={theme} onThemeChange={onThemeChange} />
+          </div>
+
+          {done ? (
+            <div className="mt-10 flex flex-col items-center text-center">
+              <span className="correct-celebrate flex h-20 w-20 items-center justify-center rounded-full bg-[#38b6e3] text-white">
+                <Check size={40} aria-hidden="true" />
+              </span>
+              <p className="mt-6 text-xl font-bold">{t.pinyinRoundDone}</p>
+              <p className="mt-2 text-[15px] tabular-nums text-[var(--ink-2)]">
+                {t.pinyinScore(score, PINYIN_ROUND_SIZE)} ·{" "}
+                {t.pinyinOverall(mastered, PINYIN_ITEMS.length)}
+              </p>
+              <button
+                type="button"
+                onClick={startRound}
+                className="btn-3d pinyin-cta mt-8 flex h-14 w-full items-center justify-center rounded-2xl bg-[#38b6e3] text-base font-bold uppercase tracking-wide text-white"
+              >
+                {t.againRound}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode("chart")}
+                className="btn-3d-soft mt-3 flex h-14 w-full items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] text-base font-bold text-[var(--text)]"
+              >
+                {t.pinyinBackToChart}
+              </button>
+            </div>
+          ) : question ? (
+            <>
+              <div
+                className="mt-6 h-3 overflow-hidden rounded-full bg-[var(--progress-track)]"
+                role="progressbar"
+                aria-label={t.pinyinProgressAria(answered, PINYIN_ROUND_SIZE)}
+                aria-valuenow={answered}
+                aria-valuemin={0}
+                aria-valuemax={PINYIN_ROUND_SIZE}
+              >
+                <div
+                  className="progress-fill h-full rounded-full bg-[#38b6e3]"
+                  style={{ width: `${(answered / PINYIN_ROUND_SIZE) * 100}%` }}
+                />
+              </div>
+              <p className="mt-8 text-center text-lg font-semibold">{t.pinyinPracticePrompt}</p>
+              <div className="mt-5 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => play(question.answer)}
+                  aria-label={t.pinyinReplay}
+                  className={`speaker-btn flex h-24 w-24 items-center justify-center rounded-full bg-[#38b6e3] text-white shadow-[0_6px_0_#1d8fc1] transition-transform active:translate-y-1 ${playingId === question.answer.id ? "speaker-playing" : ""}`}
+                >
+                  <Volume2 size={44} aria-hidden="true" />
+                </button>
+              </div>
+              <p className="mt-3 text-center text-sm text-[var(--dim)]">{t.pinyinReplay}</p>
+
+              <div
+                className={`mt-8 grid gap-3 ${question.options.length > 4 ? "grid-cols-5" : "grid-cols-2"}`}
+                role="group"
+                aria-label={t.pinyinPracticePrompt}
+              >
+                {question.options.map((item) => {
+                  const isAnswer = item.id === question.answer.id;
+                  const isPicked = picked === item.id;
+                  const stateClass = !picked
+                    ? "border-[var(--border)] bg-[var(--surface)]"
+                    : isAnswer
+                      ? "correct-celebrate border-[#58cc02] bg-[#e8f9dc] text-[#3d8f01]"
+                      : isPicked
+                        ? "spelling-shake border-[#e5484d] bg-[#fdecec] text-[#b3261e]"
+                        : "border-[var(--border)] bg-[var(--surface)] opacity-60";
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={picked != null}
+                      onClick={() => pick(item)}
+                      className={`pinyin-tile flex min-h-16 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-2 py-3 ${stateClass}`}
+                    >
+                      <span className="text-xl font-semibold leading-tight">{item.label}</span>
+                      {picked && (
+                        <span className="text-xs leading-tight opacity-80">
+                          {item.section === "tones"
+                            ? `${item.sub} · ${t.pinyinToneNames[Number(item.id.slice(5)) - 1] ?? ""}`
+                            : item.sub}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div aria-live="polite" className="mt-6 min-h-14">
+                {picked && (
+                  <>
+                    <p
+                      className={`text-center text-base font-bold ${
+                        picked === question.answer.id ? "text-[#3d8f01]" : "text-[#b3261e]"
+                      }`}
+                    >
+                      {picked === question.answer.id
+                        ? t.correct
+                        : t.pinyinWrong(question.answer.label)}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={advance}
+                      className="btn-3d pinyin-cta mt-3 flex h-14 w-full items-center justify-center rounded-2xl bg-[#38b6e3] text-base font-bold uppercase tracking-wide text-white"
+                    >
+                      {answered >= PINYIN_ROUND_SIZE ? t.complete : t.next}
+                    </button>
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setMode("chart")}
+                className="mx-auto mt-2 block min-h-11 px-4 text-sm font-semibold text-[var(--dim)]"
+              >
+                {t.pinyinExit}
+              </button>
+            </>
+          ) : null}
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main className={pageMainClass}>
+      <div className="mx-auto w-full max-w-3xl">
+        <div className="flex justify-end">
+          <AppearanceToggle data={data} today={today} t={t} theme={theme} onThemeChange={onThemeChange} />
+        </div>
+        <div className="pb-8 pt-2 text-center">
+          <h1 className="text-3xl font-bold tracking-tight md:text-4xl">{t.pinyinTitle}</h1>
+          <p className="mx-auto mt-3 max-w-md text-[15px] leading-relaxed text-[var(--ink-2)]">
+            {t.pinyinSub}
+          </p>
+          <p className="mt-2 text-sm tabular-nums text-[var(--dim)]">
+            {t.pinyinOverall(mastered, PINYIN_ITEMS.length)}
+          </p>
+          <button
+            type="button"
+            onClick={startRound}
+            className="btn-3d pinyin-cta mt-6 flex h-14 w-full items-center justify-center rounded-2xl bg-[#38b6e3] text-base font-bold uppercase tracking-[0.08em] text-white"
+          >
+            {t.pinyinStart}
+          </button>
+        </div>
+
+        <PinyinSection
+          title={t.pinyinTones}
+          desc={t.pinyinTonesDesc}
+          rows={[PINYIN_TONES]}
+          progress={progress}
+          t={t}
+          onPlay={play}
+          subFor={(item) =>
+            `${t.pinyinToneNames[Number(item.id.slice(5)) - 1] ?? ""} · ${item.sub}`
+          }
+        />
+        <PinyinSection
+          title={t.pinyinInitials}
+          desc={t.pinyinInitialsDesc}
+          rows={PINYIN_INITIAL_ROWS}
+          progress={progress}
+          t={t}
+          onPlay={play}
+          subFor={(item) => item.sub}
+        />
+        <PinyinSection
+          title={t.pinyinFinals}
+          desc={t.pinyinFinalsDesc}
+          rows={PINYIN_FINAL_ROWS}
+          progress={progress}
+          t={t}
+          onPlay={play}
+          subFor={(item) => item.sub}
+        />
+      </div>
+    </main>
+  );
 }
 
 function MeView({

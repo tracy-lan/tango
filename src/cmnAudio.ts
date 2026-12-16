@@ -140,6 +140,17 @@ export function cmnSyllableUrls(pinyin: string, hanzi: string): string[][] | nul
   });
 }
 
+/**
+ * Recording candidates for one toned syllable stem (e.g. "bo1",
+ * "ma3") — the pinyin chart plays single syllables directly.
+ * Neutral tone (5) falls back to tone 1, as in cmnSyllableUrls.
+ */
+export function cmnSyllableStemUrls(stem: string): string[] {
+  const urls = cmnUrls(`64k/syllabs/cmn-${stem}.mp3`);
+  if (stem.endsWith("5")) urls.push(...cmnUrls(`64k/syllabs/cmn-${stem.slice(0, -1)}1.mp3`));
+  return urls;
+}
+
 /** Tone number (1-5) per hanzi character, for tone-coloured display. */
 export function hanziTones(pinyin: string, hanzi: string): number[] | null {
   const syllables = pinyinToSyllables(pinyin, hanzi);

@@ -395,6 +395,31 @@ const zh = {
     total > 0 && correct / total >= 0.8
       ? "拼写很稳，继续保持这个手感。"
       : "没拼对的词多看一眼，下轮就会顺很多。",
+  // Pinyin chart （拼音， Chinese direction)
+  navPinyin: "拼音",
+  pinyinTitle: "一起来学拼音吧！",
+  pinyinSub: "认识中文的发音系统",
+  pinyinStart: "开始学拼音",
+  pinyinHomeSub: "声调 · 声母 · 韵母，点一点听发音",
+  pinyinOverall: (mastered: number, total: number) => `已掌握 ${mastered} / ${total}`,
+  pinyinTones: "声调",
+  pinyinTonesDesc: "每个音节都有五个声调之一",
+  pinyinInitials: "声母",
+  pinyinInitialsDesc: "音节开头的声音",
+  pinyinFinals: "韵母",
+  pinyinFinalsDesc: "音节后面的声音",
+  pinyinToneNames: ["第一声", "第二声", "第三声", "第四声", "轻声"] as string[],
+  pinyinTileAria: (label: string, pct: number) =>
+    pct > 0 ? `播放 ${label} 的发音，已掌握 ${pct}%` : `播放 ${label} 的发音`,
+  pinyinPracticeTitle: "听音选拼音",
+  pinyinPracticePrompt: "听一听，选出正确的拼音",
+  pinyinReplay: "再听一次",
+  pinyinProgressAria: (done: number, total: number) => `拼音练习，已完成 ${done} / ${total}`,
+  pinyinWrong: (label: string) => `不对，正确答案是 ${label}`,
+  pinyinRoundDone: "这一轮拼音练习完成了",
+  pinyinScore: (correct: number, total: number) => `答对 ${correct} / ${total}`,
+  pinyinBackToChart: "返回拼音表",
+  pinyinExit: "结束拼音练习",
 };
 
 // Widen literal string/function return types so the Japanese table
@@ -776,6 +801,31 @@ const ja: Strings = {
     total > 0 && correct / total >= 0.8
       ? "スペリングが安定しています。この調子です。"
       : "間違えた単語をもう一度見ると、次はぐっと楽になります。",
+  // Pinyin chart （ピンイン, Chinese direction)
+  navPinyin: "ピンイン",
+  pinyinTitle: "ピンインを学ぼう！",
+  pinyinSub: "中国語の発音のしくみを知ろう",
+  pinyinStart: "ピンインを始める",
+  pinyinHomeSub: "声調・声母・韵母、タップで発音",
+  pinyinOverall: (mastered, total) => `${mastered} / ${total} をマスター`,
+  pinyinTones: "声調",
+  pinyinTonesDesc: "すべての音節には5つの声調のどれかがあります",
+  pinyinInitials: "声母",
+  pinyinInitialsDesc: "音節のはじめの音",
+  pinyinFinals: "韵母",
+  pinyinFinalsDesc: "音節のうしろの音",
+  pinyinToneNames: ["第1声", "第2声", "第3声", "第4声", "軽声"],
+  pinyinTileAria: (label, pct) =>
+    pct > 0 ? `${label} の発音を再生、マスター ${pct}%` : `${label} の発音を再生`,
+  pinyinPracticeTitle: "音を聞いて選ぼう",
+  pinyinPracticePrompt: "聞いて、正しいピンインを選んでください",
+  pinyinReplay: "もう一度聞く",
+  pinyinProgressAria: (done, total) => `ピンイン練習、${done} / ${total} 完了`,
+  pinyinWrong: (label) => `ちがいます。正解は ${label} です`,
+  pinyinRoundDone: "このラウンドのピンイン練習が終わりました",
+  pinyinScore: (correct, total) => `${total} 問中 ${correct} 問正解`,
+  pinyinBackToChart: "ピンイン表に戻る",
+  pinyinExit: "ピンイン練習を終了",
 };
 
 export const STRINGS: Record<UiLanguage, Strings> = { zh, ja };
