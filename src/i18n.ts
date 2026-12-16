@@ -203,6 +203,34 @@ const zh = {
   next: "下一题",
   autoFlip: "输入正确，自动翻牌",
   accent: "音调",
+  // Spelling setup sheet
+  spellingSetupTitle: "选择拼写内容",
+  spellingSetupSub: "选词源和数量，或自己挑要测的词",
+  spellingPoolLabel: "词源",
+  spellingPoolStudied: "已学词",
+  spellingPoolDue: "待复习",
+  spellingPoolMistakes: "错词本",
+  spellingPoolFavourites: "收藏",
+  spellingPoolNew: "今日新词",
+  spellingPoolBook: "当前词书全部",
+  spellingCountLabel: "测试数量",
+  spellingCountAll: "全部",
+  spellingShuffle: "随机顺序",
+  spellingShuffleDesc: "关闭后按词表顺序出题",
+  spellingPickSpecific: "自己挑词",
+  spellingPickDesc: "勾选要测的词；数量是本轮最多测几个",
+  spellingPickSearch: "搜索要挑的词",
+  spellingSelectShown: "全选显示的",
+  spellingClearSelection: "清除已选",
+  spellingSelectedCount: (n: number) => `已选 ${n} 词`,
+  spellingPoolCount: (n: number) => `${n} 词`,
+  spellingPoolEmpty: "这个词源暂时没有词，换一个试试",
+  spellingPickEmpty: "先勾选至少一个词",
+  spellingStart: (n: number) => `开始拼写 · ${n} 词`,
+  spellingReselect: "重新选择",
+  spellingLoadingPool: "正在加载词表…",
+  spellingShownCap: (shown: number, total: number) =>
+    `显示前 ${shown} 个，共 ${total} 个，搜索可缩小范围`,
 
   // Deck
   partitionNew: "单词初记",
@@ -214,8 +242,8 @@ const zh = {
   gradeUnknownHint: "本轮再现",
   gradeUnknownAria: "Again 不认识（本轮还会回来，明天再复习）",
   gradeFuzzy: "模糊",
-  gradeFuzzyHint: "1 天",
-  gradeFuzzyAria: "模糊（明天在强化复习再看一次）",
+  gradeFuzzyHint: "本轮再现",
+  gradeFuzzyAria: "模糊（本轮稍后再出现，明天在强化复习再看一次）",
   gradeKnown: "认识",
   gradeKnownHint: "3 天起",
   gradeKnownAria: "Know it 认识（按记忆曲线复习）",
@@ -307,6 +335,35 @@ const zh = {
   dictTone: "声调",
   dictExpandAria: (word: string) => `展开 ${word} 的详情`,
   dictCollapseAria: (word: string) => `收起 ${word} 的详情`,
+  dictDetailAria: (word: string) => `查看 ${word} 的词典详情`,
+  dictBack: "返回词典",
+  dictExamples: "例句",
+  dictBookExample: "词书例句",
+  dictPracticeExample: "活用练习句",
+  dictConjugation: "动词活用",
+  dictAdjForms: "形容词活用",
+  dictTransitive: "他动词",
+  dictIntransitive: "自动词",
+  dictBothTransitive: "自动词 · 他动词",
+  dictVerbGodan: "五段动词",
+  dictVerbIchidan: "一段动词",
+  dictVerbSuru: "する动词",
+  dictVerbKuru: "来る（不规则）",
+  dictIAdj: "い形容词",
+  dictNaAdj: "な形容词",
+  dictReading: "读音",
+  dictStatus: "学习状态",
+  dictNotStudied: "未学",
+
+  // Study modes （今日学习计划 / 无限模式）
+  modeToday: "今日学习计划",
+  modeUnlimited: "无限模式",
+  modeTodaySub: "复习与新词交替出现，完成今日目标后结束",
+  modeUnlimitedSub: "不设上限，一直学到整本书学完为止，可随时退出",
+  planTitle: "学习计划",
+  unlimitedBookLine: (learned: number, total: number) => `整本书已学 ${learned} / ${total} 词`,
+  unlimitedRemaining: (n: number) => `还剩 ${n} 张卡片`,
+  sessionMixLine: (reviews: number, news: number) => `待复习 ${reviews} · 新词 ${news}，交替出现`,
 
   // Favourites （收藏）
   favourites: "收藏",
@@ -315,6 +372,29 @@ const zh = {
   unfavouriteAria: (word: string) => `取消收藏 ${word}`,
   emptyFavourites1: "还没有收藏的词。",
   emptyFavourites2: "在卡片、词典或单词列表里点星星，就会收藏到这里。",
+  dictRecent: "最近搜索",
+  dictClearRecent: "清除",
+  dictRecentAria: (q: string) => `再次搜索 ${q}`,
+  dictRecommended: "为你推荐",
+  dictNoResultHint: "试试假名、汉字、罗马音、拼音，或换一个释义关键词；也可以把范围切到「全部」再找。",
+  dictClearSearch: "清除搜索",
+  dictScopeAll: "在全部范围里找",
+  dictRetry: "重试",
+  dictLoadHint: "词库没能加载出来，检查网络后点重试，不用刷新页面。",
+  emptyReviewHint: "今天没有到期要复习的词。学一组新词，它们会按记忆曲线在之后几天回来。",
+  emptyFavouritesCta: "去词典找词",
+  completeAffirm: (promoted: number, mastered: number) =>
+    promoted + mastered > 0
+      ? `这组晋级 ${promoted} 词、掌握 ${mastered} 词，记忆正在变牢。`
+      : "完成一组就是进步，难记的词多见几次就会记住。",
+  completeTomorrow: (streak: number) =>
+    streak >= 2
+      ? `已连续学习 ${streak} 天，明天回来复习，记得更牢。`
+      : "明天回来复习，按间隔重复记得更牢。",
+  spellingAffirm: (correct: number, total: number) =>
+    total > 0 && correct / total >= 0.8
+      ? "拼写很稳，继续保持这个手感。"
+      : "没拼对的词多看一眼，下轮就会顺很多。",
 };
 
 // Widen literal string/function return types so the Japanese table
@@ -508,6 +588,33 @@ const ja: Strings = {
   next: "次へ",
   autoFlip: "正しく入力すると自動でめくれます",
   accent: "アクセント",
+  spellingSetupTitle: "スペリングの内容を選ぶ",
+  spellingSetupSub: "出題元と数を選ぶか、自分で単語を選べます",
+  spellingPoolLabel: "出題元",
+  spellingPoolStudied: "学習済み",
+  spellingPoolDue: "復習待ち",
+  spellingPoolMistakes: "間違いノート",
+  spellingPoolFavourites: "お気に入り",
+  spellingPoolNew: "今日の新単語",
+  spellingPoolBook: "この単語帳すべて",
+  spellingCountLabel: "出題数",
+  spellingCountAll: "全部",
+  spellingShuffle: "ランダム順",
+  spellingShuffleDesc: "オフだと単語帳の順に出題",
+  spellingPickSpecific: "自分で選ぶ",
+  spellingPickDesc: "出題する単語にチェック。出題数は1回の上限",
+  spellingPickSearch: "選ぶ単語を検索",
+  spellingSelectShown: "表示中を全選択",
+  spellingClearSelection: "選択をクリア",
+  spellingSelectedCount: (n) => `${n} 語を選択中`,
+  spellingPoolCount: (n) => `${n} 語`,
+  spellingPoolEmpty: "この出題元にはまだ単語がありません",
+  spellingPickEmpty: "まず1語以上チェックしてください",
+  spellingStart: (n) => `スペリング開始 · ${n} 語`,
+  spellingReselect: "選び直す",
+  spellingLoadingPool: "単語リストを読み込み中…",
+  spellingShownCap: (shown, total) =>
+    `${total} 語中 ${shown} 語を表示。検索で絞り込めます`,
 
   partitionNew: "新しい単語",
   partitionLearning: "集中復習",
@@ -518,8 +625,8 @@ const ja: Strings = {
   gradeUnknownHint: "このラウンドで再出",
   gradeUnknownAria: "わからない（このラウンドで戻り、明日また復習）",
   gradeFuzzy: "あいまい",
-  gradeFuzzyHint: "1日後",
-  gradeFuzzyAria: "あいまい（明日、集中復習でもう一度）",
+  gradeFuzzyHint: "このラウンドで再出",
+  gradeFuzzyAria: "あいまい（このラウンドで後ほど再出、明日も復習）",
   gradeKnown: "わかる",
   gradeKnownHint: "3日後から",
   gradeKnownAria: "わかる（記憶曲線に沿って復習）",
@@ -610,6 +717,34 @@ const ja: Strings = {
   dictTone: "声調",
   dictExpandAria: (word) => `${word} の詳細を開く`,
   dictCollapseAria: (word) => `${word} の詳細を閉じる`,
+  dictDetailAria: (word) => `${word} の辞書詳細を見る`,
+  dictBack: "辞書に戻る",
+  dictExamples: "例文",
+  dictBookExample: "単語帳の例文",
+  dictPracticeExample: "活用の練習文",
+  dictConjugation: "動詞の活用",
+  dictAdjForms: "形容詞の活用",
+  dictTransitive: "他動詞",
+  dictIntransitive: "自動詞",
+  dictBothTransitive: "自動詞・他動詞",
+  dictVerbGodan: "五段動詞",
+  dictVerbIchidan: "一段動詞",
+  dictVerbSuru: "する動詞",
+  dictVerbKuru: "来る（不規則）",
+  dictIAdj: "い形容詞",
+  dictNaAdj: "な形容詞",
+  dictReading: "読み方",
+  dictStatus: "学習状況",
+  dictNotStudied: "未学習",
+
+  modeToday: "今日の学習プラン",
+  modeUnlimited: "無制限モード",
+  modeTodaySub: "復習と新単語が交互に出ます。今日の目標で終了",
+  modeUnlimitedSub: "上限なし。単語帳を最後まで学習できます。いつでも終了可能",
+  planTitle: "学習プラン",
+  unlimitedBookLine: (learned, total) => `単語帳全体 ${learned} / ${total} 語を学習済み`,
+  unlimitedRemaining: (n) => `残り ${n} 枚`,
+  sessionMixLine: (reviews, news) => `復習待ち ${reviews}・新単語 ${news}（交互に出題）`,
 
   // Favourites （お気に入り）
   favourites: "お気に入り",
@@ -618,6 +753,29 @@ const ja: Strings = {
   unfavouriteAria: (word) => `${word} をお気に入りから外す`,
   emptyFavourites1: "お気に入りの単語はまだありません。",
   emptyFavourites2: "カード・辞書・単語リストで星をタップすると、ここに集まります。",
+  dictRecent: "最近の検索",
+  dictClearRecent: "クリア",
+  dictRecentAria: (q) => `${q} をもう一度検索`,
+  dictRecommended: "おすすめ",
+  dictNoResultHint: "かな・漢字・ローマ字・ピンイン、または別の意味のキーワードをお試しください。範囲を「すべて」に変えるのも有効です。",
+  dictClearSearch: "検索をクリア",
+  dictScopeAll: "すべての範囲で探す",
+  dictRetry: "再試行",
+  dictLoadHint: "単語帳を読み込めませんでした。接続を確認して再試行してください。ページの再読み込みは不要です。",
+  emptyReviewHint: "今日復習する単語はありません。新しい単語を学ぶと、記憶曲線に沿って後日戻ってきます。",
+  emptyFavouritesCta: "辞書で探す",
+  completeAffirm: (promoted, mastered) =>
+    promoted + mastered > 0
+      ? `このグループで ${promoted} 語が進級、${mastered} 語を覚えました。記憶が定着しています。`
+      : "1グループ終えることが前進です。苦手な単語も何度か会えば覚えられます。",
+  completeTomorrow: (streak) =>
+    streak >= 2
+      ? `${streak} 日連続学習中。明日復習すると、もっと定着します。`
+      : "明日復習すると、間隔反復で定着します。",
+  spellingAffirm: (correct, total) =>
+    total > 0 && correct / total >= 0.8
+      ? "スペリングが安定しています。この調子です。"
+      : "間違えた単語をもう一度見ると、次はぐっと楽になります。",
 };
 
 export const STRINGS: Record<UiLanguage, Strings> = { zh, ja };

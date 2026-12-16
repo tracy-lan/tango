@@ -2,6 +2,7 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState, type Reac
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { OneScreen } from "./onescreen";
 import {
+  ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
   BookMarked,
@@ -22,6 +23,8 @@ import {
   LogOut,
   NotebookPen,
   Settings,
+  Shuffle,
+  ListChecks,
   SkipForward,
   Star,
   User,
@@ -38,6 +41,19 @@ import {
   type DictionaryScope,
 } from "./api";
 import { STRINGS, type Direction, type Strings, type UiLanguage } from "./i18n";
+import { interleaveSession, requeueAfterGrade } from "./sessionQueue";
+import {
+  SPELLING_COUNT_OPTIONS,
+  SPELLING_POOL_KINDS,
+  eligibleSpellingWords,
+  filterSpellingWords,
+  resolveSpellingQueue,
+  spellingSessionSize,
+  spellingWordKey,
+  type SpellingCount,
+  type SpellingPoolKind,
+} from "./spellingSetup";
+import { adjectiveForms, conjugateVerb, parseVerb } from "./conjugation";
 import { cmnSyllableUrls, cmnWordUrls, hanziTones } from "./cmnAudio";
 import {
   getAuthState,
@@ -52,7 +68,9 @@ import {
 
 type Overview = ApiResponse<typeof api, "getOverview">;
 type Word = Overview["partitions"]["new"][number];
-type PartitionKey = "new" | "learning" | "review";
+// "mixed" = 开始学习 start sheet （今日学习计划 / 无限模式 choice,
+// reviews interleaved with new words); "unlimited" = whole-book deck.
+type PartitionKey = "new" | "learning" | "review" | "mixed" | "unlimited";
 type Grade = "unknown" | "fuzzy" | "known" | "mastered";
 type Appearance = "light" | "dark";
 
@@ -68,7 +86,11 @@ function partitionTitle(t: Strings, partition: PartitionKey): string {
     ? t.partitionNew
     : partition === "learning"
       ? t.partitionLearning
-      : t.partitionReview;
+      : partition === "mixed"
+        ? t.modeToday
+        : partition === "unlimited"
+          ? t.modeUnlimited
+          : t.partitionReview;
 }
 
 /** "JLPT N3 单词书" / "HSK 1 単語帳" in the current UI language. */
@@ -482,7 +504,7 @@ function playCelebrationSound() {
 function FreqChip({ book, freq }: { book: string; freq: string | null }) {
   if (!freq) return null;
   return (
-    <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-medium leading-4 text-[var(--dim)]">
+    <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--surface-2)] px-2 py-0.5 text-xs font-medium leading-4 text-[var(--dim)]">
       {book} {freq}
     </span>
   );
@@ -559,7 +581,7 @@ function FavouriteButton({
       : variant === "cardFront"
         ? "border border-[var(--border)] bg-[var(--surface)] text-[var(--faint)] hover:text-[#e0a800]"
         : "text-[var(--faint)] hover:bg-[var(--accent-tint)] hover:text-[#e0a800]";
-  const sizeClass = variant === "row" ? "h-10 w-10" : "h-11 w-11";
+  const sizeClass = "h-11 w-11"; // 44pt tap target in every variant
   return (
     <button
       type="button"
@@ -584,6 +606,72 @@ function FavouriteButton({
         />
       </span>
     </button>
+  );
+}
+
+/** Empty state with guidance and a next action (never a dead end). */
+function EmptyState({
+  title,
+  hint,
+  primaryLabel,
+  onPrimary,
+  secondaryLabel,
+  onSecondary,
+}: {
+  title: string;
+  hint: string;
+  primaryLabel: string;
+  onPrimary: () => void;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+}) {
+  return (
+    <section className="mt-10 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center shadow-[var(--panel-shadow)]">
+      <h2 className="text-lg font-semibold tracking-tight text-[var(--ink-1)]">{title}</h2>
+      <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[var(--ink-2)]">{hint}</p>
+      <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+        <button
+          type="button"
+          onClick={onPrimary}
+          className="btn-3d flex h-12 items-center gap-2 rounded-full bg-[#779be7] px-6 font-bold text-white"
+        >
+          {primaryLabel}
+          <ArrowRight size={17} aria-hidden="true" />
+        </button>
+        {secondaryLabel && onSecondary && (
+          <button
+            type="button"
+            onClick={onSecondary}
+            className="flex h-12 items-center rounded-full border border-[var(--border)] bg-[var(--surface)] px-6 font-semibold text-[var(--text-2)]"
+          >
+            {secondaryLabel}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Loading placeholder in the shape of word-list rows. */
+function SkeletonRows({ label, rows = 5 }: { label: string; rows?: number }) {
+  return (
+    <div
+      role="status"
+      aria-label={label}
+      aria-busy="true"
+      className="mt-6 divide-y divide-[var(--border)] rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-6 shadow-[var(--panel-shadow)]"
+    >
+      <span className="sr-only">{label}</span>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} aria-hidden="true" className="flex items-center gap-4 py-4">
+          <div className="min-w-0 flex-1">
+            <div className="skeleton h-5 w-1/3 rounded-full" />
+            <div className="skeleton mt-2 h-4 w-2/3 rounded-full" />
+          </div>
+          <div className="skeleton h-11 w-11 shrink-0 rounded-full" />
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -626,7 +714,7 @@ class ViewErrorBoundary extends Component<
         <button
           type="button"
           onClick={onExit}
-          className="h-12 w-full max-w-xs rounded-full bg-[#779be7] font-semibold text-white"
+          className="btn-3d h-12 w-full max-w-xs rounded-full bg-[#779be7] font-bold text-white"
         >
           {t.backHome}
         </button>
@@ -709,22 +797,35 @@ export function App() {
   }, [theme]);
 
   if (overview.isPending) {
+    // Skeleton in the shape of the home screen (hero + stat cards),
+    // not a spinner, so the layout does not jump when data lands.
     return (
-      <div data-theme={theme} className="flex min-h-screen items-center justify-center bg-[var(--bg)] text-[var(--dim)]">
-        {t.loading}
+      <div data-theme={theme} className="min-h-dvh bg-[var(--bg)]" role="status" aria-label={t.loading} aria-busy="true">
+        <span className="sr-only">{t.loading}</span>
+        <div aria-hidden="true" className="mx-auto w-full max-w-[1180px] px-6 pt-10">
+          <div className="skeleton h-8 w-48 rounded-full" />
+          <div className="skeleton mt-3 h-5 w-32 rounded-full" />
+          <div className="skeleton mt-8 h-56 rounded-[28px]" />
+          <div className="mt-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
+            {Array.from({ length: 4 }, (_, i) => (
+              <div key={i} className="skeleton h-32 rounded-3xl" />
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
   if (overview.error || !overview.data) {
     return (
       <div data-theme={theme} className="flex min-h-screen flex-col items-center justify-center gap-4 bg-[var(--bg)] px-6 text-center text-[var(--text)]">
-        <p>{t.loadFail}</p>
+        <p className="text-lg font-semibold">{t.loadFail}</p>
         <button
           type="button"
-          className="rounded-full bg-[var(--surface)] px-5 py-2"
+          className="btn-3d flex h-12 items-center gap-2 rounded-full bg-[#779be7] px-6 font-bold text-white"
           onClick={() => overview.refetch()}
         >
-          {t.reload}
+          <RotateCcw size={17} aria-hidden="true" />
+          {t.dictRetry}
         </button>
       </div>
     );
@@ -747,27 +848,19 @@ export function App() {
     } catch {
       // Fall through with the latest snapshot we have.
     }
-    const nextPartition: PartitionKey | null =
-      deckFor(fresh, "new").length > 0
-        ? "new"
-        : deckFor(fresh, "learning").length > 0
-          ? "learning"
-          : deckFor(fresh, "review").length > 0
-            ? "review"
-            : null;
-    if (!nextPartition) return false;
+    // Next group is another mixed session (due reviews interleaved
+    // with any remaining new words), never a review-only deck while
+    // new words are still available.
+    if (deckFor(fresh, "mixed").length === 0) return false;
     setView({
       kind: "deck",
-      partition: nextPartition,
+      partition: "mixed",
       autoStart: true,
       session: currentSession + 1,
     });
     return true;
   };
-  const canContinue =
-    deckFor(data, "new").length > 0 ||
-    deckFor(data, "learning").length > 0 ||
-    deckFor(data, "review").length > 0;
+  const canContinue = deckFor(data, "mixed").length > 0;
 
   return (
     <div data-theme={theme} className="min-h-dvh bg-[var(--bg)] text-[var(--text)]">
@@ -800,7 +893,7 @@ export function App() {
             ) : view.kind === "review" ? (
               <ReviewView data={data} today={today} t={t} theme={theme} onThemeChange={setThemeOverride} onOpen={(v) => setView(v)} />
             ) : view.kind === "dictionary" ? (
-              <DictionaryView data={data} today={today} t={t} theme={theme} onThemeChange={setThemeOverride} />
+              <DictionaryView data={data} today={today} t={t} theme={theme} onThemeChange={setThemeOverride} onOpen={(v) => setView(v)} />
             ) : view.kind === "wordList" ? (
               <WordListView
                 list={view.list}
@@ -830,7 +923,7 @@ function Logo({ compact = false }: { compact?: boolean }) {
     <span className="flex items-center gap-2.5">
       <span
         aria-hidden="true"
-        className="jp-text flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#779be7] text-[19px] font-bold text-white shadow-[0_6px_16px_rgba(119,155,231,0.45)]"
+        className="jp-text flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#779be7] text-xl font-bold text-white shadow-[0_6px_16px_rgba(119,155,231,0.45)]"
         lang="ja"
       >
         単
@@ -884,7 +977,7 @@ function AppearanceToggle({
         onThemeChange(next);
         save.mutate(next);
       }}
-      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] transition-colors hover:text-[var(--text)]"
+      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)] transition-colors hover:text-[var(--text)]"
     >
       {theme === "dark" ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
     </button>
@@ -912,7 +1005,7 @@ function PageHeader({
     <div className="flex items-start justify-between gap-4">
       <div className="min-w-0">
         <h1 className="text-3xl font-bold tracking-tight text-[var(--text)] md:text-4xl">{title}</h1>
-        {sub && <p className="mt-2 text-[15px] leading-relaxed text-[var(--dim)]">{sub}</p>}
+        {sub && <p className="mt-2 text-[15px] leading-relaxed text-[var(--ink-2)]">{sub}</p>}
       </div>
       <AppearanceToggle data={data} today={today} t={t} theme={theme} onThemeChange={onThemeChange} />
     </div>
@@ -1014,8 +1107,8 @@ function HomeView({
   ];
 
   return (
-    <main className={pageMainClass}>
-      <div className="mb-5 flex items-center justify-between lg:hidden">
+    <main className={`${pageMainClass} max-lg:pb-52`}>
+      <div className="mb-6 flex items-center justify-between lg:hidden">
         <Logo />
         <AccountButton auth={auth} t={t} onClick={() => onOpen({ kind: "me" })} />
       </div>
@@ -1032,13 +1125,13 @@ function HomeView({
       {/* Hero: current book */}
       <section
         aria-label={t.bookStatsAria}
-        className="hero-card relative mt-7 overflow-hidden rounded-[28px] p-7 text-white shadow-[0_20px_44px_rgba(119,155,231,0.35)] md:p-10"
+        className="hero-card spring-in relative mt-8 overflow-hidden rounded-[28px] p-8 text-white shadow-[0_20px_44px_rgba(119,155,231,0.35)] md:p-10"
       >
         <span aria-hidden="true" className="absolute -right-16 -top-24 h-72 w-72 rounded-full bg-white/10" />
         <span aria-hidden="true" className="absolute -bottom-32 right-40 h-56 w-56 rounded-full bg-white/10" />
         <div className="relative flex items-center gap-6 md:gap-10">
           <div className="min-w-0 flex-1">
-            <span className="inline-flex items-center rounded-full bg-white/20 px-3 py-1 text-xs font-bold tracking-wide">
+            <span className="inline-flex items-center rounded-full bg-white/20 px-3 py-1 text-xs font-semibold tracking-wide">
               {t.nowLearning}
             </span>
             <h2 className="mt-4 text-3xl font-bold tracking-tight md:text-4xl">{bookTitle(t, currentBook)}</h2>
@@ -1050,10 +1143,12 @@ function HomeView({
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                disabled={startPartition == null}
-                aria-label={startPartition == null ? t.startNoneAria : t.startAria(startSubtitle)}
+                disabled={startPartition == null && data.queuedCount === 0}
+                aria-label={startPartition == null && data.queuedCount === 0 ? t.startNoneAria : t.startAria(startSubtitle)}
                 onClick={() => {
-                  if (startPartition) onOpen({ kind: "deck", partition: startPartition, autoStart: true });
+                  // Start sheet first: 今日学习计划 (mixed reviews +
+                  // new) or 无限模式 (whole book).
+                  onOpen({ kind: "deck", partition: "mixed" });
                 }}
                 className="start-btn flex items-center gap-2 rounded-full bg-white px-6 py-3 font-bold text-[#4e6fae] shadow-sm disabled:opacity-50"
               >
@@ -1075,8 +1170,8 @@ function HomeView({
           <div aria-hidden="true" className="book-cover relative hidden shrink-0 rotate-[6deg] sm:block">
             <div className="flex h-44 w-32 flex-col items-center justify-center rounded-l-md rounded-r-2xl bg-[#e8945a] px-3 text-center shadow-[0_18px_36px_rgba(0,0,0,0.22)] md:h-52 md:w-36">
               <span className="absolute inset-y-0 left-2 w-px bg-white/50" />
-              <span className="text-[11px] font-bold tracking-[0.35em]">{bookExam(currentBook)}</span>
-              <span className="mt-2 text-5xl font-extrabold leading-none">{bookLevel(currentBook)}</span>
+              <span className="text-xs font-bold tracking-[0.35em]">{bookExam(currentBook)}</span>
+              <span className="mt-2 text-5xl font-bold leading-none">{bookLevel(currentBook)}</span>
               <span className="mt-3 text-xs font-semibold tracking-[0.3em]">{t.wordBook}</span>
             </div>
           </div>
@@ -1084,22 +1179,23 @@ function HomeView({
       </section>
 
       {/* Stat cards */}
-      <section aria-label={t.bookStatsAria} className="mt-5 grid grid-cols-2 gap-4 xl:grid-cols-4">
-        {statCards.map((card) => {
+      <section aria-label={t.bookStatsAria} className="mt-6 grid grid-cols-2 gap-4 xl:grid-cols-4">
+        {statCards.map((card, cardIndex) => {
           const Icon = card.icon;
           return (
             <div
               key={card.label}
-              className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--panel-shadow)]"
+              className="spring-in rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--panel-shadow)]"
+              style={{ animationDelay: `${cardIndex * 70}ms` }}
             >
               <span
                 aria-hidden="true"
-                className="flex h-10 w-10 items-center justify-center rounded-2xl"
+                className={`flex h-10 w-10 items-center justify-center rounded-2xl ${card.icon === Flame ? "flame-pulse" : ""}`}
                 style={{ backgroundColor: card.tint, color: card.color }}
               >
                 <Icon size={20} aria-hidden="true" />
               </span>
-              <p className="mt-4 text-[30px] font-extrabold leading-none tabular-nums text-[var(--text)]">{card.value}</p>
+              <p className="mt-4 text-[28px] font-bold leading-none tabular-nums text-[var(--text)]">{card.value}</p>
               <p className="mt-2 text-sm font-medium text-[var(--dim)]">{card.label}</p>
             </div>
           );
@@ -1113,7 +1209,7 @@ function HomeView({
           className="flex h-full flex-col rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--panel-shadow)]"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-lg font-bold tracking-tight">{t.weeklyProgress}</h2>
+            <h2 className="text-lg font-semibold tracking-tight">{t.weeklyProgress}</h2>
             <p className="text-sm tabular-nums text-[var(--dim)]">
               {t.weeklySub(weekDone, weekGoal)}
               {weekGoal > 0 && ` · ${Math.min(100, Math.round((weekDone / weekGoal) * 100))}%`}
@@ -1125,7 +1221,7 @@ function HomeView({
                 <span className="text-xs font-semibold tabular-nums text-[var(--dim)]">{day.reviews}</span>
                 <div className="flex h-24 w-full max-w-12 items-end overflow-hidden rounded-t-xl bg-[var(--accent-tint)]">
                   <div
-                    className="w-full rounded-t-xl transition-all duration-300"
+                    className="week-bar w-full rounded-t-xl"
                     style={{
                       height: `${Math.max(day.reviews > 0 ? 8 : 0, (day.reviews / weekMax) * 100)}%`,
                       backgroundColor: day.isToday ? "#779be7" : "#dbe7ff",
@@ -1160,13 +1256,13 @@ function HomeView({
             type="button"
             onClick={() => onOpen({ kind: "review" })}
             aria-label={troubleDeck.length === 0 ? t.reviewNoneAria : t.reviewAria(troubleDeck.length)}
-            className="home-entry flex flex-1 items-center gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 text-left shadow-[var(--panel-shadow)]"
+            className="home-entry flex flex-1 items-center gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 text-left shadow-[var(--panel-shadow)]"
           >
             <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--orange-badge-bg)] text-[var(--orange-deep)]">
               <RotateCcw size={21} aria-hidden="true" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[17px] font-bold">{t.review}</span>
+              <span className="block text-base font-semibold">{t.review}</span>
               <span className="mt-0.5 block text-sm tabular-nums text-[var(--dim)]">
                 {troubleDeck.length === 0 ? t.reviewNone : t.reviewDueCount(troubleDeck.length)}
               </span>
@@ -1177,13 +1273,13 @@ function HomeView({
             type="button"
             aria-label={t.studiedAria(data.learnedCount)}
             onClick={() => onOpen({ kind: "wordList", list: "studied" })}
-            className="home-entry flex flex-1 items-center gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 text-left shadow-[var(--panel-shadow)]"
+            className="home-entry flex flex-1 items-center gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 text-left shadow-[var(--panel-shadow)]"
           >
             <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent-tint)] text-[var(--accent-deep)]">
               <BookOpen size={21} aria-hidden="true" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[17px] font-bold">{t.learnedTitle}</span>
+              <span className="block text-base font-semibold">{t.learnedTitle}</span>
               <span className="mt-0.5 block text-sm tabular-nums text-[var(--dim)]">{t.wordsUnit(data.learnedCount)}</span>
             </span>
             <ChevronRight size={20} aria-hidden="true" className="home-entry-chevron shrink-0 text-[var(--faint)]" />
@@ -1192,13 +1288,13 @@ function HomeView({
             type="button"
             aria-label={t.mistakesAria(mistakesCount)}
             onClick={() => onOpen({ kind: "wordList", list: "mistakes" })}
-            className="home-entry flex flex-1 items-center gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 text-left shadow-[var(--panel-shadow)]"
+            className="home-entry flex flex-1 items-center gap-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 text-left shadow-[var(--panel-shadow)]"
           >
             <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--orange-badge-bg)] text-[var(--orange-badge-text)]">
               <NotebookPen size={21} aria-hidden="true" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[17px] font-bold">{t.mistakes}</span>
+              <span className="block text-base font-semibold">{t.mistakes}</span>
               <span className="mt-0.5 block text-sm tabular-nums text-[var(--dim)]">{t.wordsUnit(mistakesCount)}</span>
             </span>
             <ChevronRight size={20} aria-hidden="true" className="home-entry-chevron shrink-0 text-[var(--faint)]" />
@@ -1209,6 +1305,31 @@ function HomeView({
       {bookPickerOpen && (
         <BookPicker data={data} today={today} t={t} onClose={() => setBookPickerOpen(false)} />
       )}
+
+      {/* Mobile primary action in the thumb zone: a sticky bar above
+          the bottom nav, so 开始学习 is always one thumb tap away
+          however far the home screen is scrolled. Desktop keeps the
+          hero button only. */}
+      <div
+        className="fixed inset-x-3 z-10 lg:hidden"
+        style={{ bottom: "calc(5.75rem + env(safe-area-inset-bottom))" }}
+      >
+        <div className="flex items-center gap-3 rounded-full border border-[var(--border)] bg-[var(--surface)] py-2 pl-5 pr-2 shadow-[0_14px_36px_rgba(78,111,174,0.22)]">
+          <span className="min-w-0 flex-1 truncate text-sm tabular-nums text-[var(--ink-2)]">
+            {startSubtitle}
+          </span>
+          <button
+            type="button"
+            disabled={startPartition == null && data.queuedCount === 0}
+            aria-label={startPartition == null && data.queuedCount === 0 ? t.startNoneAria : t.startAria(startSubtitle)}
+            onClick={() => onOpen({ kind: "deck", partition: "mixed" })}
+            className="btn-3d flex h-12 shrink-0 items-center gap-2 rounded-full bg-[#779be7] px-6 font-bold text-white disabled:opacity-50"
+          >
+            {t.startLearning}
+            <ArrowRight size={17} aria-hidden="true" className="start-arrow" />
+          </button>
+        </div>
+      </div>
     </main>
   );
 }
@@ -1270,7 +1391,7 @@ function AccountButton({ auth, t, onClick }: { auth: AuthState; t: Strings; onCl
       // placeholder instead of flashing 登录 at a signed-in user.
       return (
         <span aria-label={t.checkingLogin}
-          className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface)]">
+          className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface)]">
           <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--dim)] border-t-transparent" />
         </span>
       );
@@ -1280,7 +1401,7 @@ function AccountButton({ auth, t, onClick }: { auth: AuthState; t: Strings; onCl
         type="button"
         onClick={onClick}
         aria-label={t.loginAria}
-        className="flex h-9 items-center gap-1.5 rounded-full bg-[var(--surface)] px-3.5 text-sm font-medium text-[var(--text-2)]"
+        className="flex h-11 items-center gap-1.5 rounded-full bg-[var(--surface)] px-4 text-sm font-medium text-[var(--text-2)]"
       >
         <User size={16} aria-hidden="true" />
         {t.login}
@@ -1293,7 +1414,7 @@ function AccountButton({ auth, t, onClick }: { auth: AuthState; t: Strings; onCl
       type="button"
       onClick={onClick}
       aria-label={t.accountAria(displayName)}
-      className="flex h-9 max-w-[150px] items-center gap-2 rounded-full bg-[var(--surface)] py-1 pl-1 pr-3 text-sm font-medium text-[var(--text-2)]"
+      className="flex h-11 max-w-[160px] items-center gap-2 rounded-full bg-[var(--surface)] py-1 pl-1 pr-4 text-sm font-medium text-[var(--text-2)]"
     >
       <UserAvatar auth={auth} size={28} />
       <span className="truncate">{displayName}</span>
@@ -1365,7 +1486,7 @@ function AccountSheet({ auth, t, onClose }: { auth: AuthState; t: Strings; onClo
             type="button"
             onClick={onClose}
             aria-label={t.closeAccount}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
           >
             <X size={18} aria-hidden="true" />
           </button>
@@ -1571,7 +1692,7 @@ function BookPicker({
             type="button"
             onClick={onClose}
             aria-label={t.closeSelectBook}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
           >
             <X size={18} aria-hidden="true" />
           </button>
@@ -1819,7 +1940,7 @@ function SettingsPanel({
     onToggle: () => void,
   ) => (
     <label
-      className={`flex cursor-pointer items-center gap-2.5 rounded-full px-3.5 py-2 text-sm font-medium transition-colors ${
+      className={`chip-btn flex cursor-pointer items-center gap-2 rounded-full px-4 py-3 text-sm font-semibold ${
         checked ? "bg-[var(--surface-2)] text-[var(--text)]" : "bg-[var(--surface-2)] text-[var(--dim)]"
       } ${disabled ? "cursor-not-allowed opacity-50" : ""}`}
     >
@@ -1835,7 +1956,7 @@ function SettingsPanel({
   );
 
   const optionClass = (selected: boolean) =>
-    `rounded-full px-3.5 py-2 text-sm font-medium tabular-nums transition-colors disabled:opacity-50 ${
+    `chip-btn rounded-full px-4 py-3 text-sm font-semibold tabular-nums disabled:opacity-50 ${
       selected ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-[var(--surface-2)] text-[var(--dim)]"
     }`;
 
@@ -1855,7 +1976,7 @@ function SettingsPanel({
       aria-label={label}
       disabled={disabled}
       onClick={onToggle}
-      className={`relative h-8 w-[52px] shrink-0 rounded-full transition-colors disabled:opacity-50 ${
+      className={`switch-track tap-44 relative h-8 w-[52px] shrink-0 rounded-full transition-colors disabled:opacity-50 ${
         checked ? "bg-[var(--green)]" : "bg-[var(--surface-2)]"
       }`}
     >
@@ -1883,7 +2004,7 @@ function SettingsPanel({
           aria-expanded={open}
           aria-controls={`setting-options-${id}`}
           onClick={() => setOpenRow(open ? null : id)}
-          className="flex w-full items-center gap-3 py-[18px] text-left"
+          className="settings-row flex w-full items-center gap-3 px-2 py-[18px] text-left"
         >
           <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-[var(--text)]">
             {label}
@@ -1892,7 +2013,7 @@ function SettingsPanel({
           <ChevronRight
             size={18}
             aria-hidden="true"
-            className={`shrink-0 text-[var(--faint)] transition-transform duration-300 ${open ? "rotate-90" : ""}`}
+            className={`settings-chevron shrink-0 text-[var(--faint)] ${open ? "rotate-90" : ""}`}
           />
         </button>
         <div
@@ -1933,12 +2054,12 @@ function SettingsPanel({
     <>
       {!embedded && (
         <div className="flex items-center justify-between pb-2 pt-1">
-          <h2 className="text-lg font-bold tracking-tight">{t.settings}</h2>
+          <h2 className="text-lg font-semibold tracking-tight">{t.settings}</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label={t.closeSettings}
-            className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)]"
           >
             <X size={18} aria-hidden="true" />
           </button>
@@ -2154,13 +2275,13 @@ function Sidebar({
               type="button"
               aria-current={active ? "page" : undefined}
               onClick={() => onOpen(navView(item.kind))}
-              className={`flex items-center gap-3 rounded-2xl px-4 py-3.5 text-left text-sm font-semibold transition-colors ${
+              className={`nav-item flex items-center gap-3 rounded-2xl px-4 py-3.5 text-left text-sm font-semibold ${
                 active
-                  ? "bg-[#779be7] text-white shadow-[0_10px_24px_rgba(119,155,231,0.4)]"
+                  ? "nav-item-active bg-[#779be7] text-white"
                   : "text-[var(--dim)] hover:bg-[var(--nav-hover)] hover:text-[var(--text)]"
               }`}
             >
-              <Icon size={19} aria-hidden="true" />
+              <Icon size={19} aria-hidden="true" className="nav-icon" />
               {navLabel(t, item.kind)}
             </button>
           );
@@ -2174,7 +2295,7 @@ function Sidebar({
         aria-current={profileActive ? "page" : undefined}
         aria-label={`${displayName}，${t.viewProfile}`}
         onClick={() => onOpen({ kind: "me" })}
-        className={`mt-auto flex w-full items-center gap-2.5 rounded-2xl bg-[var(--sidebar)] px-3.5 py-3.5 text-left transition-colors hover:bg-[var(--accent-tint)] ${
+        className={`nav-item mt-auto flex w-full items-center gap-2.5 rounded-2xl bg-[var(--sidebar)] px-3.5 py-3.5 text-left hover:bg-[var(--accent-tint)] ${
           profileActive ? "ring-2 ring-[#779be7]" : ""
         }`}
       >
@@ -2196,8 +2317,8 @@ function Sidebar({
           </span>
         )}
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-bold text-[var(--text)]">{displayName}</span>
-          <span className="mt-0.5 block truncate whitespace-nowrap text-[13px] text-[var(--dim)]">{t.viewProfile}</span>
+          <span className="block truncate text-[15px] font-semibold text-[var(--text)]">{displayName}</span>
+          <span className="mt-0.5 block truncate whitespace-nowrap text-sm text-[var(--dim)]">{t.viewProfile}</span>
         </span>
         <ChevronRight size={20} aria-hidden="true" className="shrink-0 text-[var(--dim)]" />
       </button>
@@ -2209,7 +2330,7 @@ function BottomNav({ view, t, onOpen }: { view: View; t: Strings; onOpen: (v: Vi
   return (
     <nav
       aria-label="Tango"
-      className="fixed inset-x-3 bottom-3 z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)]/95 shadow-[0_14px_36px_rgba(40,55,48,0.16)] backdrop-blur lg:hidden"
+      className="fixed inset-x-3 bottom-3 z-10 rounded-2xl border border-[var(--border)] bg-[var(--surface)] shadow-[0_14px_36px_rgba(78,111,174,0.18)] lg:hidden"
       style={{ marginBottom: "env(safe-area-inset-bottom)" }}
     >
       <div className="grid grid-cols-5 px-1.5 py-1.5">
@@ -2223,11 +2344,11 @@ function BottomNav({ view, t, onOpen }: { view: View; t: Strings; onOpen: (v: Vi
               aria-current={active ? "page" : undefined}
               aria-label={navLabel(t, item.kind)}
               onClick={() => onOpen(navView(item.kind))}
-              className={`flex flex-col items-center gap-0.5 rounded-xl py-2 text-[10px] font-bold transition-colors ${
-                active ? "bg-[var(--accent-tint)] text-[var(--accent-deep)]" : "text-[var(--dim)]"
+              className={`bottom-nav-item flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl py-2 text-xs font-semibold ${
+                active ? "bottom-nav-active bg-[var(--accent-tint)] text-[var(--accent-deep)]" : "text-[var(--dim)]"
               }`}
             >
-              <Icon size={21} aria-hidden="true" />
+              <Icon size={21} aria-hidden="true" className="nav-icon" />
               {navLabelShort(t, item.kind)}
             </button>
           );
@@ -2346,8 +2467,8 @@ function MeView({
             onClick={() => setAccountOpen(true)}
             className={
               user
-                ? "mt-6 inline-flex items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-6 py-2.5 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
-                : "mt-6 inline-flex items-center justify-center gap-2 rounded-full bg-[#779be7] px-6 py-3 font-semibold text-white"
+                ? "mt-6 inline-flex items-center justify-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-6 py-3 text-sm font-semibold text-[var(--text)] transition-colors hover:bg-[var(--surface-2)]"
+                : "btn-3d mt-6 inline-flex items-center justify-center gap-2 rounded-full bg-[#779be7] px-6 py-3 font-bold text-white"
             }
           >
             {user ? t.editProfile : t.loginSync}
@@ -2369,7 +2490,7 @@ function MeView({
           aria-label={t.settings}
           className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-6 py-2 shadow-[var(--panel-shadow)] md:px-8"
         >
-          <h2 className="flex items-center gap-2.5 border-b border-[var(--border)] pb-5 pt-6 text-lg font-bold tracking-tight">
+          <h2 className="flex items-center gap-2.5 border-b border-[var(--border)] pb-5 pt-6 text-lg font-semibold tracking-tight">
             <Settings size={20} aria-hidden="true" className="text-[var(--dim)]" />
             {t.learningPrefs}
           </h2>
@@ -2389,14 +2510,28 @@ function MeView({
   );
 }
 
-function deckFor(data: Overview, partition: PartitionKey): Word[] {
+/** Due reviews: learning words + review words whose due time passed. */
+function dueReviews(data: Overview): Word[] {
   const now = Date.now();
+  const due = data.partitions.review.filter((w) => w.dueAt && new Date(w.dueAt).getTime() <= now);
+  return [...data.partitions.learning, ...due].sort(
+    (a, b) => (a.dueAt ? new Date(a.dueAt).getTime() : 0) - (b.dueAt ? new Date(b.dueAt).getTime() : 0),
+  );
+}
+
+function deckFor(data: Overview, partition: PartitionKey): Word[] {
   if (partition === "new") return data.partitions.new;
-  if (partition === "learning") {
-    const due = data.partitions.review.filter((w) => w.dueAt && new Date(w.dueAt).getTime() <= now);
-    return [...data.partitions.learning, ...due].sort(
-      (a, b) => (a.dueAt ? new Date(a.dueAt).getTime() : 0) - (b.dueAt ? new Date(b.dueAt).getTime() : 0),
-    );
+  if (partition === "learning") return dueReviews(data);
+  if (partition === "mixed") {
+    // 今日学习计划： due reviews interleaved with today's new words
+    // (review, new, review, new…), so new vocabulary is always
+    // introduced while any is available — never a review-only deck.
+    return interleaveSession(dueReviews(data), data.partitions.new);
+  }
+  if (partition === "unlimited") {
+    // Whole-book queue is built in DeckView from api.getBookWords()
+    // (queued words are not in the overview); counts only here.
+    return interleaveSession(dueReviews(data), data.partitions.new);
   }
   return [...data.partitions.review].sort(
     (a, b) => (a.dueAt ? new Date(a.dueAt).getTime() : Infinity) - (b.dueAt ? new Date(b.dueAt).getTime() : Infinity),
@@ -2442,7 +2577,7 @@ function ReviewView({
           disabled={due.length === 0}
           aria-label={due.length === 0 ? t.reviewNoneAria : t.reviewAria(due.length)}
           onClick={() => onOpen({ kind: "deck", partition: "learning", autoStart: true })}
-          className="flex items-center gap-2 rounded-full bg-[#779be7] px-7 py-3.5 font-bold text-white shadow-[0_12px_28px_rgba(119,155,231,0.45)] transition-opacity disabled:opacity-45"
+          className="btn-3d flex items-center gap-2 rounded-full bg-[#779be7] px-7 py-3.5 font-bold text-white disabled:opacity-45"
         >
           {t.reviewCardsBtn(due.length)}
           <ArrowRight size={18} aria-hidden="true" />
@@ -2459,23 +2594,32 @@ function ReviewView({
       </div>
 
       {due.length === 0 ? (
-        <p className="mt-16 text-center leading-relaxed text-[var(--dim)]">{t.reviewNone}</p>
+        <EmptyState
+          title={t.reviewNone}
+          hint={t.emptyReviewHint}
+          primaryLabel={t.startLearning}
+          onPrimary={() => onOpen({ kind: "deck", partition: "mixed" })}
+          secondaryLabel={mistakesCount > 0 ? `${t.mistakes} · ${t.wordsUnit(mistakesCount)}` : t.dictionary}
+          onSecondary={() =>
+            onOpen(mistakesCount > 0 ? { kind: "wordList", list: "mistakes" } : { kind: "dictionary" })
+          }
+        />
       ) : (
-        <ul className="mt-6 divide-y divide-[var(--border)] rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-5 shadow-[var(--panel-shadow)]">
+        <ul className="mt-6 divide-y divide-[var(--border)] rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-6 shadow-[var(--panel-shadow)]">
           {due.map((w) => (
             <li key={w.id} className="flex items-center gap-4 py-4">
               <span className="min-w-0 flex-1">
-                <span className={`${wordFont(direction)} block truncate text-[22px] font-semibold leading-snug text-[var(--text)]`} lang={direction === "ja" ? "ja" : "zh-CN"}>
+                <span className={`${wordFont(direction)} block truncate text-xl font-semibold leading-snug text-[var(--text)]`} lang={direction === "ja" ? "ja" : "zh-CN"}>
                   {w.reading}
                   {w.headword !== w.reading && (
-                    <span className="ml-2.5 text-[17px] font-medium text-[var(--dim)]">{w.headword}</span>
+                    <span className="ml-2.5 text-base font-medium text-[var(--dim)]">{w.headword}</span>
                   )}
                 </span>
                 <span className={`${meaningFont(direction)} mt-0.5 block truncate text-[15px] text-[var(--dim)]`} lang={direction === "ja" ? "zh-CN" : "ja"}>
                   {w.meaning}
                 </span>
               </span>
-              <span className="shrink-0 rounded-full bg-[var(--orange-badge-bg)] px-3 py-1 text-xs font-bold text-[var(--orange-badge-text)]">
+              <span className="shrink-0 rounded-full bg-[var(--orange-badge-bg)] px-3 py-1 text-xs font-semibold text-[var(--orange-badge-text)]">
                 {t.badgeDue}
               </span>
               <FavouriteButton word={w} favourite={data.favourites.includes(`${w.book}:${w.id}`)} t={t} />
@@ -2483,7 +2627,7 @@ function ReviewView({
                 type="button"
                 aria-label={t.speakAria(w.reading)}
                 onClick={() => playWordAudio(w)}
-                className="speaker-btn shrink-0 rounded-full bg-[var(--accent-tint)] p-2.5 text-[var(--accent-deep)]"
+                className="speaker-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-tint)] text-[var(--accent-deep)]"
               >
                 <Volume2 size={18} aria-hidden="true" />
               </button>
@@ -2629,7 +2773,7 @@ function WordListView({
               role="tab"
               aria-selected={list === tab.list}
               onClick={() => onOpen({ kind: "wordList", list: tab.list })}
-              className={`rounded-full px-5 py-2.5 text-sm font-bold transition-colors ${
+              className={`rounded-full px-6 py-3 text-sm font-semibold transition-colors ${
                 list === tab.list
                   ? "bg-[#779be7] text-white shadow-[0_8px_20px_rgba(119,155,231,0.4)]"
                   : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
@@ -2641,31 +2785,34 @@ function WordListView({
         </div>
 
         {isFavourites && favouritesQuery.isPending ? (
-          <p className="mt-16 text-center text-[var(--dim)]" role="status">
-            {t.dictLoading}
-          </p>
+          <SkeletonRows label={t.dictLoading} />
         ) : allWords.length === 0 ? (
-          <p className="mt-16 text-center leading-relaxed text-[var(--dim)]">
-            {isFavourites ? (
-              <>
-                {t.emptyFavourites1}
-                <br />
-                {t.emptyFavourites2}
-              </>
-            ) : isStudied ? (
-              <>
-                {t.emptyStudied1}
-                <br />
-                {t.emptyStudied2}
-              </>
-            ) : (
-              <>
-                {t.emptyMistakes1}
-                <br />
-                {t.emptyMistakes2}
-              </>
-            )}
-          </p>
+          isFavourites ? (
+            <EmptyState
+              title={t.emptyFavourites1}
+              hint={t.emptyFavourites2}
+              primaryLabel={t.emptyFavouritesCta}
+              onPrimary={() => onOpen({ kind: "dictionary" })}
+              secondaryLabel={t.startLearning}
+              onSecondary={() => onOpen({ kind: "deck", partition: "mixed" })}
+            />
+          ) : isStudied ? (
+            <EmptyState
+              title={t.emptyStudied1}
+              hint={t.emptyStudied2}
+              primaryLabel={t.start}
+              onPrimary={() => onOpen({ kind: "deck", partition: "mixed" })}
+            />
+          ) : (
+            <EmptyState
+              title={t.emptyMistakes1}
+              hint={t.emptyMistakes2}
+              primaryLabel={t.startLearning}
+              onPrimary={() => onOpen({ kind: "deck", partition: "mixed" })}
+              secondaryLabel={t.review}
+              onSecondary={() => onOpen({ kind: "review" })}
+            />
+          )
         ) : (
           <>
             <input
@@ -2690,7 +2837,7 @@ function WordListView({
                       aria-pressed={selected}
                       aria-label={t.filterOnly(option.label, option.count)}
                       onClick={() => setStatusFilter(option.value)}
-                      className={`rounded-full px-3.5 py-2 text-sm font-medium tabular-nums transition-colors ${
+                      className={`rounded-full px-4 py-3 text-sm font-medium tabular-nums transition-colors ${
                         selected
                           ? "bg-[var(--accent)] text-[var(--on-accent)]"
                           : "bg-[var(--surface)] text-[var(--dim)]"
@@ -2703,9 +2850,14 @@ function WordListView({
               </div>
             )}
             {visible.length === 0 ? (
-              <p className="mt-14 text-center leading-relaxed text-[var(--dim)]">{t.noMatch}</p>
+              <EmptyState
+                title={t.noMatch}
+                hint={t.dictNoResultHint}
+                primaryLabel={t.dictClearSearch}
+                onPrimary={() => setQuery("")}
+              />
             ) : (
-              <ul className="mt-4 divide-y divide-[var(--border)] rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-5 shadow-[var(--panel-shadow)]">
+              <ul className="mt-4 divide-y divide-[var(--border)] rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-6 shadow-[var(--panel-shadow)]">
                 {visible.map((w) => {
                   const status =
                     w.state === "learning" || w.state === "review" || w.state === "mastered"
@@ -2713,7 +2865,7 @@ function WordListView({
                       : null;
                   return (
                     <li key={`${w.book}:${w.id}`} className="flex items-center gap-3 py-3.5">
-                      <span className={`${wordFont(w.direction)} w-24 shrink-0 text-[22px] leading-snug`} lang={w.direction === "ja" ? "ja" : "zh-CN"}>
+                      <span className={`${wordFont(w.direction)} w-24 shrink-0 text-xl leading-snug`} lang={w.direction === "ja" ? "ja" : "zh-CN"}>
                         {w.headword}
                       </span>
                       <span className="min-w-0 flex-1">
@@ -2723,18 +2875,18 @@ function WordListView({
                         <span className="line-clamp-2 text-[15px] leading-snug">{w.meaning}</span>
                         <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
                           {list === "mistakes" && (
-                            <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--tile-red)] px-2 py-0.5 text-[11px] font-medium leading-4 tabular-nums text-[var(--grade-unknown-text)]">
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--tile-red)] px-2 py-0.5 text-xs font-medium leading-4 tabular-nums text-[var(--grade-unknown-text)]">
                               {t.mistakesBadge(w.unknownCount + w.fuzzyCount, w.unknownCount, w.fuzzyCount)}
                             </span>
                           )}
                           {isFavourites && (
-                            <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent-tint)] px-2 py-0.5 text-[11px] font-bold leading-4 text-[var(--accent-deep)]">
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent-tint)] px-2 py-0.5 text-xs font-semibold leading-4 text-[var(--accent-deep)]">
                               {w.book}
                             </span>
                           )}
                           {status && (
                             <span
-                              className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 ${status.chipClass}`}
+                              className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium leading-4 ${status.chipClass}`}
                             >
                               {statusLabel(t, w.state as StudyStatus)}
                             </span>
@@ -2751,7 +2903,7 @@ function WordListView({
                         type="button"
                         aria-label={t.speakAria(w.reading)}
                         onClick={() => playWordAudio(w)}
-                        className="speaker-btn shrink-0 rounded-full bg-[var(--accent-tint)] p-2.5 text-[var(--accent-deep)]"
+                        className="speaker-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-tint)] text-[var(--accent-deep)]"
                       >
                         <Volume2 size={18} />
                       </button>
@@ -2777,18 +2929,22 @@ function WordListView({
  * book + study-status badges and real audio; tapping expands POS,
  * pitch/tone and the example.
  */
+const DICT_RECENT_KEY = "tango-dict-recent";
+
 function DictionaryView({
   data,
   today,
   t,
   theme,
   onThemeChange,
+  onOpen,
 }: {
   data: Overview;
   today: string;
   t: Strings;
   theme: Appearance;
   onThemeChange: (t: Appearance | null) => void;
+  onOpen: (v: View) => void;
 }) {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -2797,15 +2953,51 @@ function DictionaryView({
   const [loadFailed, setLoadFailed] = useState(false);
   const [searching, setSearching] = useState(false);
   const [result, setResult] = useState<{ total: number; results: Word[] } | null>(null);
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Word | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  // Recent searches (this device only): the empty search screen is
+  // never blank — recents + recommendations, selection over input.
+  const [recent, setRecent] = useState<string[]>(() => {
+    try {
+      const parsed: unknown = JSON.parse(window.localStorage.getItem(DICT_RECENT_KEY) ?? "[]");
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string").slice(0, 8) : [];
+    } catch {
+      return [];
+    }
+  });
+  const rememberSearch = (raw: string) => {
+    const q = raw.trim();
+    if (!q) return;
+    setRecent((prev) => {
+      const next = [q, ...prev.filter((x) => x !== q)].slice(0, 8);
+      try {
+        window.localStorage.setItem(DICT_RECENT_KEY, JSON.stringify(next));
+      } catch {
+        // Recents are a nicety; private mode may refuse storage.
+      }
+      return next;
+    });
+  };
+  const clearRecent = () => {
+    setRecent([]);
+    try {
+      window.localStorage.removeItem(DICT_RECENT_KEY);
+    } catch {
+      // See rememberSearch.
+    }
+  };
 
-  // Lazy-load all book catalogs the first time the tab opens.
+  // Lazy-load all book catalogs the first time the tab opens;
+  // loadAttempt re-runs it from the error state's retry button.
   useEffect(() => {
     let cancelled = false;
     api
       .prepareDictionary()
       .then(() => {
-        if (!cancelled) setReady(true);
+        if (!cancelled) {
+          setReady(true);
+          setLoadFailed(false);
+        }
       })
       .catch(() => {
         if (!cancelled) setLoadFailed(true);
@@ -2813,7 +3005,7 @@ function DictionaryView({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(query.trim()), 200);
@@ -2834,7 +3026,6 @@ function DictionaryView({
       .then((res) => {
         if (!cancelled) {
           setResult(res);
-          setExpandedKey(null);
         }
       })
       .catch(() => {
@@ -2853,6 +3044,85 @@ function DictionaryView({
     { value: "jlpt", label: "JLPT" },
     { value: "hsk", label: "HSK" },
   ];
+
+  // Recommendations for the empty / no-result screens, from words
+  // already in the overview (no extra fetch): today's new words,
+  // the most-missed words, and favourites in the current book.
+  const currentWords = [
+    ...data.partitions.new,
+    ...data.partitions.learning,
+    ...data.partitions.review,
+    ...data.partitions.mastered,
+  ];
+  const recGroups: { label: string; words: Word[] }[] = [
+    { label: t.spellingPoolNew, words: data.partitions.new.slice(0, 6) },
+    {
+      label: t.mistakes,
+      words: currentWords
+        .filter((w) => w.unknownCount + w.fuzzyCount > 0)
+        .sort((a, b) => b.unknownCount + b.fuzzyCount - (a.unknownCount + a.fuzzyCount))
+        .slice(0, 6),
+    },
+    {
+      label: t.favourites,
+      words: currentWords
+        .filter((w) => data.favourites.includes(`${w.book}:${w.id}`))
+        .slice(0, 6),
+    },
+  ].filter((g) => g.words.length > 0);
+
+  const recommended = recGroups.length > 0 && (
+    <div className="mt-8 flex flex-col gap-8">
+      {recGroups.map((group) => (
+        <section key={group.label} aria-label={`${t.dictRecommended} · ${group.label}`}>
+          <h2 className="text-base font-semibold tracking-tight text-[var(--ink-1)]">
+            {t.dictRecommended} · {group.label}
+          </h2>
+          <ul className="mt-3 divide-y divide-[var(--border)] rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-6 shadow-[var(--panel-shadow)]">
+            {group.words.map((w) => (
+              <li key={`${w.book}:${w.id}`}>
+                <button
+                  type="button"
+                  aria-label={t.dictDetailAria(w.headword)}
+                  onClick={() => setSelected(w)}
+                  className="flex min-h-14 w-full items-center gap-3 py-3 text-left"
+                >
+                  <span
+                    className={`${wordFont(w.direction)} shrink-0 text-xl font-semibold leading-snug text-[var(--ink-1)]`}
+                    lang={w.direction === "ja" ? "ja" : "zh-CN"}
+                  >
+                    {w.headword}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm text-[var(--ink-3)]">
+                      {w.reading}
+                      {w.romanization && w.romanization !== w.reading ? ` · ${w.romanization}` : ""}
+                    </span>
+                    <span className="block truncate text-[15px] text-[var(--ink-2)]">{w.meaning}</span>
+                  </span>
+                  <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-[var(--faint)]" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+
+  if (selected) {
+    return (
+      <DictionaryDetail
+        word={selected}
+        data={data}
+        today={today}
+        t={t}
+        theme={theme}
+        onThemeChange={onThemeChange}
+        onBack={() => setSelected(null)}
+      />
+    );
+  }
 
   return (
     <main className={pageMainClass}>
@@ -2874,6 +3144,9 @@ function DictionaryView({
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") rememberSearch(query);
+          }}
           aria-label={t.searchAria(t.dictionary)}
           placeholder={t.dictPlaceholder}
           autoFocus
@@ -2884,7 +3157,7 @@ function DictionaryView({
             type="button"
             aria-label={t.closeSettings}
             onClick={() => setQuery("")}
-            className="absolute right-3 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-[var(--dim)] hover:bg-[var(--accent-tint)]"
+            className="absolute right-2 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full text-[var(--dim)] hover:bg-[var(--accent-tint)]"
           >
             <X size={17} aria-hidden="true" />
           </button>
@@ -2899,7 +3172,7 @@ function DictionaryView({
               type="button"
               aria-pressed={selected}
               onClick={() => setScope(option.value)}
-              className={`rounded-full px-5 py-2.5 text-sm font-bold transition-colors ${
+              className={`rounded-full px-6 py-3 text-sm font-semibold transition-colors ${
                 selected
                   ? "bg-[#779be7] text-white shadow-[0_8px_20px_rgba(119,155,231,0.4)]"
                   : "border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
@@ -2912,31 +3185,81 @@ function DictionaryView({
       </div>
 
       {!ready && !loadFailed ? (
-        <p className="mt-16 flex items-center justify-center gap-3 text-center text-[var(--dim)]" role="status">
-          <span className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--border)] border-t-[#779be7]" aria-hidden="true" />
-          {t.dictLoading}
-        </p>
+        <SkeletonRows label={t.dictLoading} />
       ) : loadFailed ? (
-        <p className="mt-16 text-center leading-relaxed text-[var(--dim)]" role="alert">
-          {t.dictLoadFail}
-        </p>
+        <EmptyState
+          title={t.dictLoadFail}
+          hint={t.dictLoadHint}
+          primaryLabel={t.dictRetry}
+          onPrimary={() => {
+            setLoadFailed(false);
+            setLoadAttempt((n) => n + 1);
+          }}
+          secondaryLabel={t.backHome}
+          onSecondary={() => onOpen({ kind: "home" })}
+        />
       ) : !debouncedQuery ? (
-        <p className="mt-16 text-center leading-relaxed text-[var(--dim)]">{t.dictEmpty}</p>
+        <>
+          <p className="mt-8 text-[15px] leading-relaxed text-[var(--ink-2)]">{t.dictEmpty}</p>
+          {recent.length > 0 && (
+            <section aria-label={t.dictRecent} className="mt-6">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-base font-semibold tracking-tight text-[var(--ink-1)]">{t.dictRecent}</h2>
+                <button
+                  type="button"
+                  onClick={clearRecent}
+                  className="flex h-11 items-center rounded-full px-3 text-sm font-semibold text-[var(--accent-deep)]"
+                >
+                  {t.dictClearRecent}
+                </button>
+              </div>
+              <div className="mt-1 flex flex-wrap gap-2">
+                {recent.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    aria-label={t.dictRecentAria(q)}
+                    onClick={() => setQuery(q)}
+                    className="chip-btn flex h-11 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 text-sm font-medium text-[var(--text-2)]"
+                  >
+                    <Clock size={15} aria-hidden="true" className="text-[var(--faint)]" />
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+          {recommended || (
+            <EmptyState
+              title={t.dictEmpty}
+              hint={t.emptyReviewHint}
+              primaryLabel={t.startLearning}
+              onPrimary={() => onOpen({ kind: "deck", partition: "mixed" })}
+            />
+          )}
+        </>
       ) : searching && !result ? (
-        <p className="mt-16 text-center text-[var(--dim)]" role="status">
-          {t.dictLoading}
-        </p>
+        <SkeletonRows label={t.dictLoading} />
       ) : result && result.total === 0 ? (
-        <p className="mt-16 text-center leading-relaxed text-[var(--dim)]">{t.noMatch}</p>
+        <>
+          <EmptyState
+            title={t.noMatch}
+            hint={t.dictNoResultHint}
+            primaryLabel={t.dictClearSearch}
+            onPrimary={() => setQuery("")}
+            secondaryLabel={scope !== "all" ? t.dictScopeAll : undefined}
+            onSecondary={scope !== "all" ? () => setScope("all") : undefined}
+          />
+          {recommended}
+        </>
       ) : result ? (
         <>
           <p className="mt-5 text-sm tabular-nums text-[var(--dim)]" role="status">
             {t.dictResultCount(result.results.length, result.total)}
           </p>
-          <ul className="mt-3 divide-y divide-[var(--border)] rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-5 shadow-[var(--panel-shadow)]">
+          <ul className="mt-3 divide-y divide-[var(--border)] rounded-3xl border border-[var(--border)] bg-[var(--surface)] px-6 shadow-[var(--panel-shadow)]">
             {result.results.map((w) => {
               const key = `${w.book}:${w.id}`;
-              const expanded = expandedKey === key;
               const isMistake = w.unknownCount + w.fuzzyCount > 0;
               const statusBadge =
                 w.state === "mastered"
@@ -2949,13 +3272,15 @@ function DictionaryView({
                   <div className="flex items-center gap-3">
                     <button
                       type="button"
-                      aria-expanded={expanded}
-                      aria-label={expanded ? t.dictCollapseAria(w.headword) : t.dictExpandAria(w.headword)}
-                      onClick={() => setExpandedKey(expanded ? null : key)}
+                      aria-label={t.dictDetailAria(w.headword)}
+                      onClick={() => {
+                        rememberSearch(debouncedQuery);
+                        setSelected(w);
+                      }}
                       className="min-w-0 flex-1 text-left"
                     >
                       <span
-                        className={`${wordFont(w.direction)} block truncate text-[22px] font-semibold leading-snug text-[var(--text)]`}
+                        className={`${wordFont(w.direction)} block truncate text-xl font-semibold leading-snug text-[var(--text)]`}
                         lang={w.direction === "ja" ? "ja" : "zh-CN"}
                       >
                         {w.direction === "zh" ? (
@@ -2963,7 +3288,7 @@ function DictionaryView({
                         ) : (
                           w.headword
                         )}
-                        <span className="ml-2.5 text-[16px] font-medium text-[var(--dim)]">
+                        <span className="ml-2.5 text-base font-medium text-[var(--dim)]">
                           {w.reading}
                           {w.romanization && w.romanization !== w.reading ? ` · ${w.romanization}` : ""}
                         </span>
@@ -2975,16 +3300,16 @@ function DictionaryView({
                         {w.meaning}
                       </span>
                       <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent-tint)] px-2 py-0.5 text-[11px] font-bold leading-4 text-[var(--accent-deep)]">
+                        <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--accent-tint)] px-2 py-0.5 text-xs font-semibold leading-4 text-[var(--accent-deep)]">
                           {w.book}
                         </span>
                         {statusBadge && (
-                          <span className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium leading-4 ${statusBadge.chipClass}`}>
+                          <span className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium leading-4 ${statusBadge.chipClass}`}>
                             {statusBadge.label}
                           </span>
                         )}
                         {isMistake && (
-                          <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--tile-red)] px-2 py-0.5 text-[11px] font-medium leading-4 text-[var(--grade-unknown-text)]">
+                          <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--tile-red)] px-2 py-0.5 text-xs font-medium leading-4 text-[var(--grade-unknown-text)]">
                             {t.dictMistake}
                           </span>
                         )}
@@ -2995,67 +3320,12 @@ function DictionaryView({
                       type="button"
                       aria-label={t.speakAria(w.reading)}
                       onClick={() => playWordAudio(w)}
-                      className="speaker-btn shrink-0 rounded-full bg-[var(--accent-tint)] p-2.5 text-[var(--accent-deep)]"
+                      className="speaker-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-tint)] text-[var(--accent-deep)]"
                     >
                       <Volume2 size={18} aria-hidden="true" />
                     </button>
-                    <ChevronRight
-                      size={18}
-                      aria-hidden="true"
-                      className={`shrink-0 text-[var(--faint)] transition-transform ${expanded ? "rotate-90" : ""}`}
-                    />
+                    <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-[var(--faint)]" />
                   </div>
-                  {expanded && (
-                    <div className="mt-3 rounded-2xl bg-[var(--surface-2)] px-4 py-3.5 text-[15px] leading-relaxed text-[var(--text-2)]">
-                      {(w.pos || w.accent || w.direction === "zh") && (
-                        <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--dim)]">
-                          {w.pos && (
-                            <span>
-                              {t.dictPos}：<span className={meaningFont(w.direction)}>{w.pos}</span>
-                            </span>
-                          )}
-                          {w.direction === "ja" && w.accent && (
-                            <span>
-                              {t.accent}：<span className="jp-text" lang="ja">{w.accent}</span>
-                            </span>
-                          )}
-                          {w.direction === "zh" && (
-                            <span>
-                              {t.dictTone}：<span className="zh-text" lang="zh-CN">{w.reading}</span>
-                            </span>
-                          )}
-                        </p>
-                      )}
-                      {w.example ? (
-                        <div className={w.pos || w.accent || w.direction === "zh" ? "mt-2.5" : ""}>
-                          <p className="flex items-start gap-2">
-                            <span
-                              className={`${wordFont(w.direction)} min-w-0 flex-1`}
-                              lang={w.direction === "ja" ? "ja" : "zh-CN"}
-                            >
-                              {w.example}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={t.speakExample}
-                              onClick={() => playExampleAudio(w)}
-                              className="speaker-btn shrink-0 rounded-full bg-[var(--accent-tint)] p-2 text-[var(--accent-deep)]"
-                            >
-                              <Volume2 size={16} aria-hidden="true" />
-                            </button>
-                          </p>
-                          {w.exampleMeaning && (
-                            <p
-                              className={`${meaningFont(w.direction)} mt-1 text-sm text-[var(--dim)]`}
-                              lang={w.direction === "ja" ? "zh-CN" : "ja"}
-                            >
-                              {w.exampleMeaning}
-                            </p>
-                          )}
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
                 </li>
               );
             })}
@@ -3066,21 +3336,298 @@ function DictionaryView({
   );
 }
 
+
+/**
+ * Dictionary detail page (separate page, search state preserved in
+ * the parent DictionaryView). Japanese verbs show transitivity
+ * （自动词/他动词） prominently plus a conjugation table derived from
+ * the POS verb class (src/conjugation.ts); adjectives show their
+ * forms. Examples: the deck's own example first, then the same
+ * headword's examples from other books, then clearly-labelled
+ * template practice sentences built from the conjugated forms
+ * (authored templates, not deck data).
+ */
+function DictionaryDetail({
+  word: w,
+  data,
+  today,
+  t,
+  theme,
+  onThemeChange,
+  onBack,
+}: {
+  word: Word;
+  data: Overview;
+  today: string;
+  t: Strings;
+  theme: Appearance;
+  onThemeChange: (t: Appearance | null) => void;
+  onBack: () => void;
+}) {
+  const [otherExamples, setOtherExamples] = useState<Word[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .searchDictionary({ query: w.headword, scope: "all" })
+      .then((res) => {
+        if (cancelled) return;
+        const seen = new Set([w.example]);
+        const extras: Word[] = [];
+        for (const candidate of res.results) {
+          if (candidate.headword !== w.headword) continue;
+          if (candidate.book === w.book && candidate.id === w.id) continue;
+          if (!candidate.example || seen.has(candidate.example)) continue;
+          seen.add(candidate.example);
+          extras.push(candidate);
+          if (extras.length >= 2) break;
+        }
+        setOtherExamples(extras);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [w]);
+
+  const verb = w.direction === "ja" ? parseVerb(w.pos, w.headword, w.reading) : null;
+  const verbForms = verb ? conjugateVerb(w.headword, w.reading, verb) : null;
+  const adjForms = w.direction === "ja" && !verb ? adjectiveForms(w.headword, w.reading, w.pos) : null;
+  const verbKindLabel = verb
+    ? verb.kind === "godan"
+      ? t.dictVerbGodan
+      : verb.kind === "ichidan"
+        ? t.dictVerbIchidan
+        : verb.kind === "suru"
+          ? t.dictVerbSuru
+          : t.dictVerbKuru
+    : null;
+  const transitivityLabel = verb?.transitivity
+    ? verb.transitivity === "transitive"
+      ? t.dictTransitive
+      : verb.transitivity === "intransitive"
+        ? t.dictIntransitive
+        : t.dictBothTransitive
+    : null;
+  const isIAdj = /イ形/.test(w.pos);
+  const statusLabel =
+    w.state === "mastered"
+      ? t.statusMastered
+      : w.state === "learning" || w.state === "review"
+        ? t.statusLearning
+        : w.state === "new"
+          ? t.newWord
+          : t.dictNotStudied;
+
+  // Template practice sentences from conjugated forms (labelled as
+  // such in the UI; not deck data). Stative verbs are excluded —
+  // 「ありたいです」-style sentences would be wrong.
+  const stative = ["ある", "いる", "できる", "わかる", "要る", "いる"];
+  const practice: { ja: string; zh: string }[] = [];
+  if (verb && verbForms && !stative.includes(w.reading)) {
+    const masu = verbForms.find((f) => f.form === "ます形");
+    const te = verbForms.find((f) => f.form === "て形");
+    if (masu) {
+      const tai = `${masu.kanji.replace(/ます$/, "")}たいです`;
+      practice.push({ ja: `私は${tai}。`, zh: `我想${w.meaning.split(/[；;，,]/)[0]}。` });
+    }
+    if (te) practice.push({ ja: `${te.kanji}ください。`, zh: `请${w.meaning.split(/[；;，,]/)[0]}。` });
+  } else if (adjForms) {
+    practice.push({
+      ja: isIAdj ? `とても${w.headword}です。` : `とても${w.headword}です。`,
+      zh: `非常${w.meaning.split(/[；;，,]/)[0]}。`,
+    });
+  }
+
+  const exampleBlock = (example: string, meaning: string, label: string, audioWord?: Word) => (
+    <div className="rounded-2xl bg-[var(--surface-2)] px-4 py-3.5">
+      <p className="text-xs font-semibold tracking-wide text-[var(--faint)]">{label}</p>
+      <p className="mt-1.5 flex items-start gap-2">
+        <span className={`${wordFont(w.direction)} min-w-0 flex-1 text-base leading-relaxed`} lang={w.direction === "ja" ? "ja" : "zh-CN"}>
+          {example}
+        </span>
+        {audioWord && (
+          <button
+            type="button"
+            aria-label={t.speakExample}
+            onClick={() => playExampleAudio(audioWord)}
+            className="speaker-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-tint)] text-[var(--accent-deep)]"
+          >
+            <Volume2 size={16} aria-hidden="true" />
+          </button>
+        )}
+      </p>
+      {meaning && (
+        <p className={`${meaningFont(w.direction)} mt-1 text-sm text-[var(--dim)]`} lang={w.direction === "ja" ? "zh-CN" : "ja"}>
+          {meaning}
+        </p>
+      )}
+    </div>
+  );
+
+  const formsTable = (forms: { form: string; kana: string; kanji: string }[]) => (
+    <div className="overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)] shadow-[var(--panel-shadow)]">
+      <table className="w-full text-left text-[15px]">
+        <tbody className="divide-y divide-[var(--border)]">
+          {forms.map((f) => (
+            <tr key={f.form}>
+              <th scope="row" className="jp-text w-28 px-5 py-3 font-semibold text-[var(--dim)]" lang="ja">
+                {f.form}
+              </th>
+              <td className="jp-text px-2 py-3 font-semibold text-[var(--text)]" lang="ja">
+                {f.kanji}
+              </td>
+              <td className="jp-text px-5 py-3 text-[var(--dim)]" lang="ja">
+                {f.kana !== f.kanji ? f.kana : ""}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
+  return (
+    <main className={pageMainClass}>
+      <div className="flex items-center justify-between">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label={t.dictBack}
+          className="flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface)] py-2 pl-3 pr-4 font-semibold text-[var(--text-2)]"
+        >
+          <ArrowLeft size={18} aria-hidden="true" />
+          {t.dictBack}
+        </button>
+        <AppearanceToggle data={data} today={today} t={t} theme={theme} onThemeChange={onThemeChange} />
+      </div>
+
+      <section className="mt-6 rounded-[28px] border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--panel-shadow)] md:p-8">
+        <div className="flex flex-wrap items-start gap-4">
+          <div className="min-w-0 flex-1">
+            <h1
+              className={`${wordFont(w.direction)} text-5xl font-bold leading-tight text-[var(--text)]`}
+              lang={w.direction === "ja" ? "ja" : "zh-CN"}
+            >
+              {w.direction === "zh" ? (
+                <ToneHanzi word={w} coloured={data.settings.toneColours} />
+              ) : (
+                w.headword
+              )}
+            </h1>
+            <p className="mt-2 text-lg text-[var(--dim)]">
+              <span className={wordFont(w.direction)} lang={w.direction === "ja" ? "ja" : "zh-CN"}>
+                {w.reading}
+              </span>
+              {w.romanization && w.romanization !== w.reading && (
+                <span className="ml-2.5">{w.romanization}</span>
+              )}
+              {w.direction === "ja" && w.accent && (
+                <span className="jp-text ml-2.5" lang="ja">
+                  {t.accent} {w.accent}
+                </span>
+              )}
+            </p>
+            <p
+              className={`${meaningFont(w.direction)} mt-3 text-xl font-semibold leading-snug text-[var(--text)]`}
+              lang={w.direction === "ja" ? "zh-CN" : "ja"}
+            >
+              {w.meaning}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <FavouriteButton word={w} favourite={data.favourites.includes(`${w.book}:${w.id}`)} t={t} />
+            <button
+              type="button"
+              aria-label={t.speakAria(w.reading)}
+              onClick={() => playWordAudio(w)}
+              className="speaker-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-tint)] text-[var(--accent-deep)]"
+            >
+              <Volume2 size={20} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center rounded-full bg-[var(--accent-tint)] px-3 py-1 text-sm font-semibold text-[var(--accent-deep)]">
+            {w.book}
+          </span>
+          {w.pos && (
+            <span className="inline-flex items-center rounded-full bg-[var(--surface-2)] px-3 py-1 text-sm font-semibold text-[var(--dim)]">
+              {t.dictPos}：{w.pos}
+            </span>
+          )}
+          {transitivityLabel && (
+            <span className="inline-flex items-center rounded-full bg-[#779be7] px-4 py-1 text-sm font-semibold text-white">
+              {transitivityLabel}
+            </span>
+          )}
+          {verbKindLabel && (
+            <span className="inline-flex items-center rounded-full bg-[var(--orange-badge-bg)] px-3 py-1 text-sm font-semibold text-[var(--orange-deep)]">
+              {verbKindLabel}
+            </span>
+          )}
+          {!verb && adjForms && (
+            <span className="inline-flex items-center rounded-full bg-[var(--orange-badge-bg)] px-3 py-1 text-sm font-semibold text-[var(--orange-deep)]">
+              {isIAdj ? t.dictIAdj : t.dictNaAdj}
+            </span>
+          )}
+          <span className="inline-flex items-center rounded-full bg-[var(--surface-2)] px-3 py-1 text-sm font-semibold text-[var(--dim)]">
+            {t.dictStatus}：{statusLabel}
+          </span>
+          {w.direction === "zh" && (
+            <span className="inline-flex items-center rounded-full bg-[var(--surface-2)] px-3 py-1 text-sm font-semibold text-[var(--dim)]">
+              {t.dictTone}：{w.reading}
+            </span>
+          )}
+        </div>
+      </section>
+
+      {verbForms && (
+        <section aria-label={t.dictConjugation} className="mt-8">
+          <h2 className="text-xl font-semibold tracking-tight">{t.dictConjugation}</h2>
+          <div className="mt-3">{formsTable(verbForms)}</div>
+        </section>
+      )}
+      {adjForms && (
+        <section aria-label={t.dictAdjForms} className="mt-8">
+          <h2 className="text-xl font-semibold tracking-tight">{t.dictAdjForms}</h2>
+          <div className="mt-3">{formsTable(adjForms)}</div>
+        </section>
+      )}
+
+      <section aria-label={t.dictExamples} className="mt-8">
+        <h2 className="text-xl font-semibold tracking-tight">{t.dictExamples}</h2>
+        <div className="mt-3 flex flex-col gap-3">
+          {w.example && exampleBlock(w.example, w.exampleMeaning, `${t.dictBookExample} · ${w.book}`, w)}
+          {otherExamples.map((other) =>
+            exampleBlock(other.example, other.exampleMeaning, `${t.dictBookExample} · ${other.book}`, other),
+          )}
+          {practice.map((p) => (
+            <div key={p.ja}>{exampleBlock(p.ja, p.zh, t.dictPracticeExample)}</div>
+          ))}
+          {!w.example && otherExamples.length === 0 && practice.length === 0 && (
+            <p className="text-[var(--dim)]">{t.noMatch}</p>
+          )}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+
 /* ------------------------------ 拼写练习 ------------------------------ */
 
 // Words the spelling practice can draw on: everything studied so far
 // （复习中 + 记忆中 + 已掌握）; before anything is studied, today's new
 // words, so the mode is usable from the first day.
 function spellingPoolFor(data: Overview): Word[] {
-  const studied = [
+  return [
     ...data.partitions.learning,
     ...data.partitions.review,
     ...data.partitions.mastered,
   ];
-  return studied.length > 0 ? studied : data.partitions.new;
 }
 
-const SPELLING_ROUND_SIZE = 20;
+const SPELLING_ROUND_SIZE: SpellingCount = 20;
 
 // Compare typed Japanese leniently about form, strictly about the word:
 // whitespace and separators are ignored, and katakana typed for a
@@ -3103,20 +3650,6 @@ function normalizePinyin(text: string): string {
     .replace(/ü/g, "u")
     .replace(/[\s'’·-]/g, "")
     .replace(/[1-5]/g, "");
-}
-
-function shuffleWords(words: Word[]): Word[] {
-  const shuffled = [...words];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const a = shuffled[i];
-    const b = shuffled[j];
-    if (a != null && b != null) {
-      shuffled[i] = b;
-      shuffled[j] = a;
-    }
-  }
-  return shuffled;
 }
 
 /*
@@ -3158,14 +3691,40 @@ function SpellingView({
   t: Strings;
   onExit: () => void;
 }) {
-  const direction = bookDirection(data.settings.currentBook);
   const queryClient = useQueryClient();
-  // Snapshot the pool on entry so overview refetches mid-round (study
-  // time flushes) never reshuffle the questions.
-  const [pool] = useState<Word[]>(() => spellingPoolFor(data));
-  const [queue, setQueue] = useState<Word[]>(() =>
-    shuffleWords(pool).slice(0, SPELLING_ROUND_SIZE),
+  // Setup phase first: choose source pool, how many words, shuffle,
+  // and optionally hand-pick specific words (src/spellingSetup.ts).
+  const [phase, setPhase] = useState<"setup" | "session">("setup");
+  const [syncPools] = useState<Record<"studied" | "due" | "mistakes" | "new", Word[]>>(() => ({
+    studied: spellingPoolFor(data),
+    due: dueReviews(data),
+    mistakes: [
+      ...data.partitions.new,
+      ...data.partitions.learning,
+      ...data.partitions.review,
+      ...data.partitions.mastered,
+    ]
+      .filter((w) => w.unknownCount + w.fuzzyCount > 0)
+      .sort((a, b) => b.unknownCount + b.fuzzyCount - (a.unknownCount + a.fuzzyCount)),
+    new: data.partitions.new,
+  }));
+  const [asyncPools, setAsyncPools] = useState<
+    Partial<Record<"favourites" | "book", Word[]>>
+  >({});
+  const [poolKind, setPoolKind] = useState<SpellingPoolKind>(() =>
+    syncPools.studied.length > 0 ? "studied" : "new",
   );
+  const [count, setCount] = useState<SpellingCount>(SPELLING_ROUND_SIZE);
+  const [shuffle, setShuffle] = useState(true);
+  const [pickSpecific, setPickSpecific] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [pickQuery, setPickQuery] = useState("");
+  // Session snapshot: source pool (synonym judging), tested words
+  // (summary), and the eligible set + choices for 再练一轮.
+  const [sourcePool, setSourcePool] = useState<Word[]>([]);
+  const [sessionPool, setSessionPool] = useState<Word[]>([]);
+  const lastRoundRef = useRef<{ eligible: Word[]; shuffle: boolean; count: SpellingCount } | null>(null);
+  const [queue, setQueue] = useState<Word[]>([]);
   const [doneCount, setDoneCount] = useState(0);
   const [input, setInput] = useState("");
   // Non-null once the card has flipped to the 解析 back.
@@ -3182,23 +3741,52 @@ function SpellingView({
   // instant, with no reverse-flip flash.
   const [flipInstant, setFlipInstant] = useState(true);
   // First-attempt results, by word id, for the score and the summary.
-  const [firstResults, setFirstResults] = useState<Map<number, boolean>>(new Map());
-  const retriedRef = useRef<Set<number>>(new Set());
+  const [firstResults, setFirstResults] = useState<Map<string, boolean>>(new Map());
+  const retriedRef = useRef<Set<string>>(new Set());
   const inputRef = useRef<HTMLInputElement>(null);
   const flipTimer = useRef<number | null>(null);
 
   const current = queue[0];
-  const currentId = current?.id;
+  const currentId = current ? spellingWordKey(current) : undefined;
+  // Per-word direction: favourites can span JLPT + HSK books.
+  const direction = current?.direction ?? bookDirection(data.settings.currentBook);
   const finished = current == null;
   const sessionTotal = doneCount + queue.length;
   const correctCount = [...firstResults.values()].filter(Boolean).length;
-  const wrongWords = pool.filter((w) => firstResults.get(w.id) === false);
+  const wrongWords = sessionPool.filter((w) => firstResults.get(spellingWordKey(w)) === false);
   // Whether this appearance sends the word to the end of the round:
   // skipped, or missed on the first attempt, and not already retried.
   const willReappear =
     current != null &&
-    !retriedRef.current.has(current.id) &&
-    (revealedOutcome === "skipped" || firstResults.get(current.id) === false);
+    !retriedRef.current.has(spellingWordKey(current)) &&
+    (revealedOutcome === "skipped" || firstResults.get(spellingWordKey(current)) === false);
+
+  // Favourites / whole-book pools load lazily (catalog chunks);
+  // fetch both on entry so setup chips can show real counts.
+  useEffect(() => {
+    let cancelled = false;
+    void api.listFavourites().then((words) => {
+      if (!cancelled) setAsyncPools((prev) => ({ ...prev, favourites: words }));
+    }).catch(() => {
+      if (!cancelled) setAsyncPools((prev) => ({ ...prev, favourites: [] }));
+    });
+    void api.getBookWords().then((words) => {
+      if (!cancelled) setAsyncPools((prev) => ({ ...prev, book: words }));
+    }).catch(() => {
+      if (!cancelled) setAsyncPools((prev) => ({ ...prev, book: [] }));
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  const poolWords: Word[] =
+    poolKind === "favourites" || poolKind === "book"
+      ? (asyncPools[poolKind] ?? [])
+      : syncPools[poolKind];
+  const poolLoading =
+    (poolKind === "favourites" || poolKind === "book") && asyncPools[poolKind] == null;
+  const selection = { count, shuffle, pickSpecific, selectedKeys };
+  const eligible = eligibleSpellingWords(poolWords, selection);
+  const sessionSize = spellingSessionSize(eligible.length, selection);
 
   const record = useMutation({
     mutationFn: async (seconds: number) => api.recordStudy({ today, seconds }),
@@ -3210,6 +3798,7 @@ function SpellingView({
 
   // Study time counts toward 今日时长， flushed like a flashcard session.
   useEffect(() => {
+    if (phase !== "session") return;
     const startedAt = Date.now();
     let flushed = 0;
     const tick = window.setInterval(() => {
@@ -3224,13 +3813,9 @@ function SpellingView({
       const secs = Math.floor((Date.now() - startedAt) / 1000);
       if (secs - flushed > 0) recordRef.current(secs - flushed);
     };
-  }, []);
+  }, [phase]);
 
-  // Preload this round's recordings so the answer can play at once.
-  useEffect(() => {
-    preloadWordAudio(queue);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  // (Round recordings are preloaded in startSession/restart.)
 
   // Example-sentence audio loads as each question becomes current.
   useEffect(() => {
@@ -3266,13 +3851,13 @@ function SpellingView({
   }, [currentId, revealedOutcome]);
 
   const judge = (word: Word, typed: string): boolean => {
-    if (direction === "zh") {
+    if (word.direction === "zh") {
       // Type the Chinese: hanzi, or pinyin (tone marks optional).
       const hanzi = typed.trim().replace(/\s/g, "");
       const pinyin = normalizePinyin(typed);
       if (!hanzi && !pinyin) return false;
-      return pool
-        .filter((w) => w.meaning === word.meaning)
+      return sourcePool
+        .filter((w) => w.direction === word.direction && w.meaning === word.meaning)
         .some(
           (w) =>
             hanzi === w.headword ||
@@ -3283,8 +3868,8 @@ function SpellingView({
     if (!answer) return false;
     // Another studied word with the identical Chinese meaning is an
     // equally correct translation, so accept it too.
-    return pool
-      .filter((w) => w.meaning === word.meaning)
+    return sourcePool
+      .filter((w) => w.direction === word.direction && w.meaning === word.meaning)
       .some(
         (w) =>
           answer === normalizeJapanese(w.headword) ||
@@ -3293,8 +3878,9 @@ function SpellingView({
   };
 
   const recordFirst = (word: Word, correct: boolean) => {
-    if (!firstResults.has(word.id)) {
-      setFirstResults((m) => new Map(m).set(word.id, correct));
+    const key = spellingWordKey(word);
+    if (!firstResults.has(key)) {
+      setFirstResults((m) => new Map(m).set(key, correct));
     }
   };
 
@@ -3374,7 +3960,7 @@ function SpellingView({
   const next = () => {
     if (!current || !revealedOutcome) return;
     const missed = willReappear;
-    if (missed) retriedRef.current.add(current.id);
+    if (missed) retriedRef.current.add(spellingWordKey(current));
     if (flipTimer.current) window.clearTimeout(flipTimer.current);
     // Instant reset to the next question's front — no reverse flip.
     setFlipInstant(true);
@@ -3394,7 +3980,7 @@ function SpellingView({
     );
   };
 
-  const restart = () => {
+  const resetRoundState = () => {
     retriedRef.current = new Set();
     setFirstResults(new Map());
     setDoneCount(0);
@@ -3405,13 +3991,325 @@ function SpellingView({
     setShaking(false);
     setMessage(null);
     setFlipInstant(true);
-    const round = shuffleWords(pool).slice(0, SPELLING_ROUND_SIZE);
-    setQueue(round);
-    preloadWordAudio(round);
     window.requestAnimationFrame(() =>
       window.requestAnimationFrame(() => setFlipInstant(false)),
     );
   };
+
+  const startSession = () => {
+    if (sessionSize === 0 || poolLoading) return;
+    const round = resolveSpellingQueue(poolWords, selection);
+    lastRoundRef.current = { eligible, shuffle, count };
+    setSourcePool(poolWords);
+    setSessionPool(round);
+    resetRoundState();
+    setQueue(round);
+    preloadWordAudio(round);
+    setPhase("session");
+  };
+
+  const restart = () => {
+    const last = lastRoundRef.current;
+    if (!last) {
+      setPhase("setup");
+      return;
+    }
+    const round = resolveSpellingQueue(last.eligible, {
+      count: last.count,
+      shuffle: last.shuffle,
+      pickSpecific: false,
+      selectedKeys: new Set(),
+    });
+    resetRoundState();
+    setSessionPool(round);
+    setQueue(round);
+    preloadWordAudio(round);
+  };
+
+  const backToSetup = () => {
+    resetRoundState();
+    setQueue([]);
+    setPhase("setup");
+  };
+
+  if (phase === "setup") {
+    const poolLabel = (kind: SpellingPoolKind): string =>
+      kind === "studied"
+        ? t.spellingPoolStudied
+        : kind === "due"
+          ? t.spellingPoolDue
+          : kind === "mistakes"
+            ? t.spellingPoolMistakes
+            : kind === "favourites"
+              ? t.spellingPoolFavourites
+              : kind === "new"
+                ? t.spellingPoolNew
+                : t.spellingPoolBook;
+    const poolCount = (kind: SpellingPoolKind): number | null =>
+      kind === "favourites" || kind === "book"
+        ? (asyncPools[kind]?.length ?? null)
+        : syncPools[kind].length;
+    const filtered = filterSpellingWords(poolWords, pickQuery);
+    const shown = filtered.slice(0, 100);
+    const toggleKey = (key: string) =>
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+    const switchBtn = (
+      label: string,
+      checked: boolean,
+      onToggle: () => void,
+    ) => (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={onToggle}
+        className={`switch-track tap-44 relative h-8 w-[52px] shrink-0 rounded-full transition-colors ${
+          checked ? "bg-[#779be7]" : "bg-[var(--surface-2)]"
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all duration-300 ${
+            checked ? "left-[24px]" : "left-1"
+          }`}
+          style={{ transitionTimingFunction: "cubic-bezier(0.34, 1.56, 0.64, 1)" }}
+        />
+      </button>
+    );
+    return (
+      <div className="min-h-dvh bg-[var(--study-bg)] text-[var(--text)]">
+        <main className="mx-auto w-full max-w-3xl px-5 pb-36 pt-safe md:px-8">
+          <header className="flex items-center gap-3 pt-4">
+            <button
+              type="button"
+              onClick={onExit}
+              aria-label={t.endSpelling}
+              className="speaker-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--text-2)]"
+            >
+              <X size={26} strokeWidth={2.2} />
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate text-2xl font-bold tracking-tight md:text-3xl">
+                {t.spellingSetupTitle}
+              </h1>
+              <p className="mt-0.5 text-sm text-[var(--dim)]">{t.spellingSetupSub}</p>
+            </div>
+          </header>
+
+          <section
+            aria-label={t.spellingPoolLabel}
+            className="spring-in mt-6 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--panel-shadow)]"
+          >
+            <h2 className="text-base font-semibold">{t.spellingPoolLabel}</h2>
+            <div className="mt-3.5 flex flex-wrap gap-2.5">
+              {SPELLING_POOL_KINDS.map((kind) => {
+                const n = poolCount(kind);
+                const selected = poolKind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => {
+                      setPoolKind(kind);
+                      setSelectedKeys(new Set());
+                      setPickQuery("");
+                    }}
+                    className={`chip-btn rounded-full px-4 py-3 text-sm font-semibold tabular-nums ${
+                      selected
+                        ? "bg-[#779be7] text-white"
+                        : "bg-[var(--surface-2)] text-[var(--dim)]"
+                    }`}
+                  >
+                    {poolLabel(kind)}
+                    <span className={selected ? "text-white/80" : "text-[var(--faint)]"}>
+                      {" · "}
+                      {n == null ? "…" : t.spellingPoolCount(n)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {poolLoading && (
+              <div role="status" aria-label={t.spellingLoadingPool} aria-busy="true" className="mt-4 flex gap-2">
+                <span className="sr-only">{t.spellingLoadingPool}</span>
+                {Array.from({ length: 3 }, (_, i) => (
+                  <span key={i} aria-hidden="true" className="skeleton h-11 w-24 rounded-full" />
+                ))}
+              </div>
+            )}
+            {!poolLoading && poolWords.length === 0 && (
+              <p role="status" className="mt-3 text-sm font-medium text-[var(--orange-badge-text)]">
+                {t.spellingPoolEmpty}
+              </p>
+            )}
+          </section>
+
+          <section
+            aria-label={t.spellingCountLabel}
+            className="spring-in mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 shadow-[var(--panel-shadow)]"
+            style={{ animationDelay: "70ms" }}
+          >
+            <h2 className="text-base font-semibold">{t.spellingCountLabel}</h2>
+            <div className="mt-3.5 flex flex-wrap gap-2.5">
+              {SPELLING_COUNT_OPTIONS.map((option) => {
+                const selected = count === option;
+                return (
+                  <button
+                    key={String(option)}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setCount(option)}
+                    className={`chip-btn min-w-14 rounded-full px-4 py-3 text-sm font-semibold tabular-nums ${
+                      selected
+                        ? "bg-[#779be7] text-white"
+                        : "bg-[var(--surface-2)] text-[var(--dim)]"
+                    }`}
+                  >
+                    {option === "all" ? t.spellingCountAll : option}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mt-5 flex items-center gap-3 border-t border-[var(--border)] pt-4">
+              <Shuffle size={19} aria-hidden="true" className="shrink-0 text-[var(--accent-deep)]" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold">{t.spellingShuffle}</span>
+                <span className="block text-sm text-[var(--dim)]">{t.spellingShuffleDesc}</span>
+              </span>
+              {switchBtn(t.spellingShuffle, shuffle, () => setShuffle(!shuffle))}
+            </div>
+            <div className="mt-4 flex items-center gap-3 border-t border-[var(--border)] pt-4">
+              <ListChecks size={19} aria-hidden="true" className="shrink-0 text-[var(--accent-deep)]" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold">{t.spellingPickSpecific}</span>
+                <span className="block text-sm text-[var(--dim)]">{t.spellingPickDesc}</span>
+              </span>
+              {switchBtn(t.spellingPickSpecific, pickSpecific, () =>
+                setPickSpecific(!pickSpecific),
+              )}
+            </div>
+
+            {pickSpecific && (
+              <div className="mt-4 border-t border-[var(--border)] pt-4">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="relative min-w-44 flex-1">
+                    <Search
+                      size={17}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--faint)]"
+                    />
+                    <input
+                      type="search"
+                      value={pickQuery}
+                      onChange={(e) => setPickQuery(e.target.value)}
+                      placeholder={t.spellingPickSearch}
+                      aria-label={t.spellingPickSearch}
+                      className="w-full rounded-full bg-[var(--surface-2)] py-2.5 pl-10 pr-4 text-sm text-[var(--text)] outline-none placeholder:text-[var(--faint)] focus:ring-2 focus:ring-[#779be7]"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedKeys((prev) => {
+                        const next = new Set(prev);
+                        for (const w of shown) next.add(spellingWordKey(w));
+                        return next;
+                      })
+                    }
+                    className="chip-btn rounded-full bg-[var(--surface-2)] px-4 py-3 text-sm font-semibold text-[var(--text-2)]"
+                  >
+                    {t.spellingSelectShown}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedKeys(new Set())}
+                    className="chip-btn rounded-full bg-[var(--surface-2)] px-4 py-3 text-sm font-semibold text-[var(--text-2)]"
+                  >
+                    {t.spellingClearSelection}
+                  </button>
+                  <span role="status" className="text-sm font-semibold tabular-nums text-[var(--accent-deep)]">
+                    {t.spellingSelectedCount(selectedKeys.size)}
+                  </span>
+                </div>
+                {filtered.length > shown.length && (
+                  <p className="mt-2.5 text-xs text-[var(--dim)]">
+                    {t.spellingShownCap(shown.length, filtered.length)}
+                  </p>
+                )}
+                <ul className="mt-3 max-h-80 divide-y divide-[var(--border)] overflow-y-auto pr-1">
+                  {shown.map((word) => {
+                    const key = spellingWordKey(word);
+                    const checked = selectedKeys.has(key);
+                    return (
+                      <li key={key}>
+                        <label
+                          className={`pick-row flex cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 ${
+                            checked ? "bg-[var(--accent-tint)]" : ""
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleKey(key)}
+                            aria-label={word.headword}
+                            className="h-5 w-5 shrink-0 accent-[#779be7]"
+                          />
+                          <span
+                            className={`${wordFont(word.direction)} w-28 shrink-0 truncate text-lg font-semibold`}
+                            lang={word.direction === "ja" ? "ja" : "zh-CN"}
+                          >
+                            {word.headword}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm text-[var(--dim)]">
+                              {word.reading} · {word.romanization}
+                            </span>
+                            <span className="block truncate text-sm">{word.meaning}</span>
+                          </span>
+                          <span className="shrink-0 rounded-full bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-semibold text-[var(--dim)]">
+                            {word.book}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                  {shown.length === 0 && (
+                    <li className="py-6 text-center text-sm text-[var(--dim)]">{t.noMatch}</li>
+                  )}
+                </ul>
+              </div>
+            )}
+          </section>
+        </main>
+
+        <div className="fixed inset-x-0 bottom-0 bg-gradient-to-t from-[var(--study-bg)] via-[var(--study-bg)] to-transparent px-5 pb-safe pt-8">
+          <div className="mx-auto w-full max-w-3xl pb-4">
+            {pickSpecific && selectedKeys.size === 0 && poolWords.length > 0 && (
+              <p role="status" className="mb-2.5 text-center text-sm font-medium text-[var(--orange-badge-text)]">
+                {t.spellingPickEmpty}
+              </p>
+            )}
+            <button
+              type="button"
+              disabled={sessionSize === 0 || poolLoading}
+              onClick={startSession}
+              className="btn-3d flex h-14 w-full items-center justify-center gap-2 rounded-full bg-[#779be7] text-lg font-bold text-white disabled:opacity-45"
+            >
+              {poolLoading ? t.spellingLoadingPool : t.spellingStart(sessionSize)}
+              <ArrowRight size={19} aria-hidden="true" className="start-arrow" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const chipLabel = current
     ? `${t.spelling}${current.freq ? ` · ${current.book} ${current.freq}` : direction === "zh" ? ` · ${bookExam(current.book)} ${bookLevel(current.book)}` : ""}`
@@ -3426,21 +4324,21 @@ function SpellingView({
               type="button"
               onClick={onExit}
               aria-label={t.endSpelling}
-              className="speaker-btn flex h-10 w-10 items-center justify-center rounded-full text-[var(--text-2)]"
+              className="speaker-btn flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-2)]"
             >
               <X size={26} strokeWidth={2.2} />
             </button>
             <p
-              className="text-[19px] font-bold tabular-nums tracking-wide text-[var(--text)]"
+              className="text-xl font-semibold tabular-nums tracking-wide text-[var(--text)]"
               aria-label={t.spellingProgressAria(doneCount, sessionTotal, correctCount)}
             >
               {doneCount} / {sessionTotal}
             </p>
-            <span className="flex h-10 w-10 items-center justify-center" aria-hidden="true" />
+            <span className="flex h-11 w-11 items-center justify-center" aria-hidden="true" />
           </div>
           <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-[var(--surface-2)]">
             <div
-              className="h-full rounded-full bg-[#779be7] transition-all duration-300"
+              className="progress-fill h-full rounded-full bg-[#779be7]"
               style={{
                 width: `${sessionTotal ? Math.min(100, (doneCount / sessionTotal) * 100) : 0}%`,
               }}
@@ -3451,14 +4349,14 @@ function SpellingView({
         <OneScreen.Fill scroll={finished}>
           {finished ? (
             <div className="flex min-h-full flex-col items-center justify-center px-8 py-8 text-center">
-              {pool.length === 0 ? (
+              {sessionPool.length === 0 ? (
                 <>
                   <p className="text-2xl font-bold text-[var(--text)]">{t.spelling}</p>
                   <p className="mt-4 text-lg leading-relaxed text-[var(--dim)]">{t.spellingNone}</p>
                   <button
                     type="button"
                     onClick={onExit}
-                    className="mt-8 h-14 w-full max-w-md rounded-full bg-[#779be7] text-lg font-semibold text-white"
+                    className="btn-3d mt-8 h-14 w-full max-w-md rounded-full bg-[#779be7] text-lg font-bold text-white"
                   >
                     {t.backHome}
                   </button>
@@ -3474,12 +4372,15 @@ function SpellingView({
                 {firstResults.size > 0 &&
                   `（${Math.round((correctCount / firstResults.size) * 100)}%）`}
               </p>
+              <p className="mt-3 max-w-sm text-[15px] leading-relaxed text-[var(--ink-2)]">
+                {t.spellingAffirm(correctCount, firstResults.size)}
+              </p>
               {wrongWords.length > 0 && (
                 <div className="mt-7 w-full max-w-md text-left">
                   <p className="text-sm font-medium text-[var(--dim)]">{t.wrongList}</p>
                   <ul className="mt-2 divide-y divide-[var(--border)]">
                     {wrongWords.map((w) => (
-                      <li key={w.id} className="flex items-center gap-3 py-2.5">
+                      <li key={spellingWordKey(w)} className="flex items-center gap-3 py-2.5">
                         <span className={`${wordFont(direction)} w-24 shrink-0 text-xl leading-snug`} lang={direction === "ja" ? "ja" : "zh-CN"}>
                           {w.headword}
                         </span>
@@ -3495,7 +4396,7 @@ function SpellingView({
                           type="button"
                           aria-label={t.speakAria(w.reading)}
                           onClick={() => playWordAudio(w)}
-                          className="speaker-btn shrink-0 rounded-full bg-[var(--accent-tint)] p-2.5 text-[var(--accent-deep)]"
+                          className="speaker-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--accent-tint)] text-[var(--accent-deep)]"
                         >
                           <Volume2 size={18} />
                         </button>
@@ -3507,14 +4408,21 @@ function SpellingView({
               <button
                 type="button"
                 onClick={restart}
-                className="mt-8 h-14 w-full max-w-md rounded-full bg-[#779be7] text-lg font-semibold text-white"
+                className="btn-3d mt-8 h-14 w-full max-w-md rounded-full bg-[#779be7] text-lg font-bold text-white"
               >
                 {t.againRound}
               </button>
               <button
                 type="button"
+                onClick={backToSetup}
+                className="btn-3d-soft mt-3 h-14 w-full max-w-md rounded-full bg-[var(--surface)] text-lg font-bold text-[var(--text)]"
+              >
+                {t.spellingReselect}
+              </button>
+              <button
+                type="button"
                 onClick={onExit}
-                className="mt-3 h-14 w-full max-w-md rounded-full bg-[var(--surface)] text-lg font-semibold text-[var(--text)] shadow-[var(--panel-shadow)]"
+                className="mt-3 h-12 w-full max-w-md rounded-full text-base font-semibold text-[var(--dim)]"
               >
                 {t.backHome}
               </button>
@@ -3561,10 +4469,10 @@ function SpellingView({
                       </div>
                       <div className="flex min-h-0 flex-1 flex-col items-center justify-center py-2 text-center">
                         <p className="text-sm text-[var(--dim)]">{t.spellingPrompt(direction)}</p>
-                        <p className={`${meaningFont(direction)} mt-2 line-clamp-3 max-w-md text-[24px] font-semibold leading-snug text-[var(--text)]`} lang={direction === "ja" ? "zh-CN" : "ja"}>
+                        <p className={`${meaningFont(direction)} mt-2 line-clamp-3 max-w-md text-2xl font-semibold leading-snug text-[var(--text)]`} lang={direction === "ja" ? "zh-CN" : "ja"}>
                           {current.meaning}
                         </p>
-                        <p className="mt-3 h-5 text-[13px] leading-5 tracking-wide text-[var(--dim)]">
+                        <p className="mt-3 h-5 text-sm leading-5 tracking-wide text-[var(--dim)]">
                           {current.pos}
                         </p>
                         {/* Fixed-height hint slot: showing the hint
@@ -3603,7 +4511,7 @@ function SpellingView({
                             spellCheck={false}
                             enterKeyHint={revealedOutcome ? "next" : "done"}
                             aria-invalid={inputWrong}
-                            className={`${wordFont(direction)} w-full rounded-none border-0 border-b-2 bg-transparent px-2 py-2 text-center text-[28px] leading-tight outline-none transition-colors placeholder:text-[17px] placeholder:text-[var(--faint)] ${
+                            className={`${wordFont(direction)} w-full rounded-none border-0 border-b-2 bg-transparent px-2 py-2 text-center text-[28px] leading-tight outline-none transition-colors placeholder:text-base placeholder:text-[var(--faint)] ${
                               inputWrong
                                 ? "border-[#e5484d] text-[#e5484d]"
                                 : "border-[var(--border)] text-[var(--text)] focus:border-[#779be7]"
@@ -3624,7 +4532,7 @@ function SpellingView({
                               setHintShown(true);
                               inputRef.current?.focus();
                             }}
-                            className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)] disabled:opacity-40"
+                            className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)] disabled:opacity-40"
                           >
                             <Lightbulb size={16} aria-hidden="true" />
                             {t.hint}
@@ -3634,7 +4542,7 @@ function SpellingView({
                             tabIndex={revealedOutcome ? -1 : 0}
                             aria-label={t.skipAria}
                             onClick={skip}
-                            className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
+                            className="flex h-11 shrink-0 items-center gap-1 rounded-full bg-[var(--surface-2)] px-4 text-sm font-medium text-[var(--dim)]"
                           >
                             <SkipForward size={16} aria-hidden="true" />
                             {t.skip}
@@ -3658,7 +4566,7 @@ function SpellingView({
                     className={`card-face card-face-back absolute inset-0 overflow-hidden rounded-[32px] bg-[var(--card-back)] text-white spelling-back ${revealedOutcome ? "" : "pointer-events-none"}`}
                   >
                     <div className="absolute inset-x-0 top-0 flex items-start justify-between px-5 pt-5">
-                      <span className="flex h-10 w-10" aria-hidden="true" />
+                      <span className="flex h-11 w-11" aria-hidden="true" />
                       <span className="mt-1 rounded-full bg-[var(--chip)] px-3.5 py-1 text-sm font-medium text-[var(--text-2)]">
                         {chipLabel}
                       </span>
@@ -3667,7 +4575,7 @@ function SpellingView({
                         aria-label={t.speakAria(current.reading)}
                         tabIndex={revealedOutcome ? 0 : -1}
                         onClick={() => playWordAudio(current)}
-                        className="speaker-btn flex h-10 w-10 items-center justify-center rounded-full text-[var(--text-2)]"
+                        className="speaker-btn flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-2)]"
                       >
                         <Volume2 size={24} aria-hidden="true" />
                       </button>
@@ -3676,7 +4584,7 @@ function SpellingView({
                       <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col items-center justify-center py-1 text-center">
                         <p
                           role="status"
-                          className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-[15px] font-bold ${
+                          className={`flex items-center gap-1.5 rounded-full px-3.5 py-1 text-[15px] font-bold ${revealedOutcome === "correct" ? "correct-celebrate" : ""} ${
                             revealedOutcome === "correct"
                               ? "bg-[var(--tile-mint)] text-[var(--tile-mint-text)]"
                               : "bg-[var(--tile-amber)] text-[var(--tile-amber-text)]"
@@ -3707,7 +4615,7 @@ function SpellingView({
                         >
                           {current.headword}
                         </p>
-                        <p className={`${wordFont(direction)} mt-2 line-clamp-1 text-[17px] font-medium leading-snug tracking-wide text-[var(--text-2)]`} lang={direction === "ja" ? "ja" : "zh-CN"}>
+                        <p className={`${wordFont(direction)} mt-2 line-clamp-1 text-base font-medium leading-snug tracking-wide text-[var(--text-2)]`} lang={direction === "ja" ? "ja" : "zh-CN"}>
                           {current.reading}
                           {direction === "ja" && (
                             <span className="ml-2.5 text-[15px] font-normal text-[var(--dim)]">
@@ -3716,7 +4624,7 @@ function SpellingView({
                           )}
                         </p>
                         {(current.accent || current.pos) && (
-                          <p className="mt-1.5 text-[13px] leading-snug tracking-wide text-[var(--dim)]">
+                          <p className="mt-1.5 text-sm leading-snug tracking-wide text-[var(--dim)]">
                             {current.accent && <span>{t.accent} {current.accent}</span>}
                             {current.accent && current.pos && <span> · </span>}
                             {current.pos && <span>{current.pos}</span>}
@@ -3741,7 +4649,7 @@ function SpellingView({
                               tabIndex={revealedOutcome ? 0 : -1}
                               aria-label={t.speakExample}
                               onClick={() => playExampleAudio(current)}
-                              className="speaker-btn flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-2)]"
+                              className="speaker-btn tap-44 flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-2)]"
                             >
                               <Volume2 size={18} aria-hidden="true" />
                             </button>
@@ -3777,7 +4685,7 @@ function SpellingView({
                   <button
                     type="submit"
                     aria-label={t.next}
-                    className="h-14 w-full rounded-full bg-[#779be7] text-lg font-semibold text-white"
+                    className="btn-3d h-14 w-full rounded-full bg-[#779be7] text-lg font-bold text-white"
                   >
                     {t.next}
                   </button>
@@ -3952,19 +4860,84 @@ function DeckView({
 }) {
   const queryClient = useQueryClient();
   const direction = bookDirection(data.settings.currentBook);
-  const metaTitle = partitionTitle(t, partition);
-  // Start-of-study sheet first (今日学习计划）; tapping 开始 enters the deck.
+  // Start flow （开始学习） offers 今日学习计划 vs 无限模式 in the sheet;
+  // the 复习 tab's deck is review-only by design (partition fixed).
+  const startFlow = partition === "mixed" || partition === "unlimited";
+  const [mode, setMode] = useState<"today" | "unlimited">(
+    partition === "unlimited" ? "unlimited" : "today",
+  );
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const metaTitle = startFlow
+    ? mode === "unlimited"
+      ? t.modeUnlimited
+      : t.modeToday
+    : partitionTitle(t, partition);
+  // Start-of-study sheet first; tapping 开始 enters the deck.
   const [started, setStarted] = useState(autoStart);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Unlimited mode needs the whole book (queued words are not in the
+  // overview snapshot); loaded on first selecting the mode.
+  const [bookWords, setBookWords] = useState<Word[] | null>(null);
+  const [bookLoadFailed, setBookLoadFailed] = useState(false);
+  useEffect(() => {
+    if (mode !== "unlimited" || bookWords) return;
+    let cancelled = false;
+    api
+      .getBookWords()
+      .then((words) => {
+        if (!cancelled) setBookWords(words);
+      })
+      .catch(() => {
+        if (!cancelled) setBookLoadFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, bookWords]);
   // Replacement words drawn mid-session (skipped already-known words) are
   // not in the overview snapshot yet; keep them alongside it.
   const [extraWords, setExtraWords] = useState<Map<number, Word>>(new Map());
   const allWords = useMemo(() => {
     const map = new Map<number, Word>();
     for (const list of Object.values(data.partitions)) for (const w of list) map.set(w.id, w);
+    for (const w of bookWords ?? []) if (!map.has(w.id)) map.set(w.id, w);
     for (const w of extraWords.values()) map.set(w.id, w);
     return map;
-  }, [data, extraWords]);
+  }, [data, bookWords, extraWords]);
+
+  // Session composition: due reviews interleaved with new words
+  // (review, new, review, new…) in both modes — unlimited simply
+  // draws its new words from the whole remaining book instead of
+  // today's unlocked set, and runs until that queue is empty.
+  const sessionParts = useMemo(() => {
+    if (!startFlow) return { reviews: deckFor(data, partition), news: [] as Word[] };
+    if (mode === "unlimited") {
+      const now = Date.now();
+      const reviews = (bookWords ?? [])
+        .filter(
+          (w) =>
+            w.state === "learning" ||
+            (w.state === "review" && w.dueAt && new Date(w.dueAt).getTime() <= now),
+        )
+        .sort(
+          (a, b) =>
+            (a.dueAt ? new Date(a.dueAt).getTime() : 0) -
+            (b.dueAt ? new Date(b.dueAt).getTime() : 0),
+        );
+      const news = (bookWords ?? []).filter((w) => w.state === "queued" || w.state === "new");
+      return { reviews, news };
+    }
+    return { reviews: dueReviews(data), news: data.partitions.new };
+  }, [data, partition, startFlow, mode, bookWords]);
+  const buildQueue = useCallback(
+    () =>
+      (startFlow
+        ? interleaveSession(sessionParts.reviews, sessionParts.news)
+        : sessionParts.reviews
+      ).map((w) => w.id),
+    [startFlow, sessionParts],
+  );
 
   const [queue, setQueue] = useState<number[]>(() => deckFor(data, partition).map((w) => w.id));
   const [doneCount, setDoneCount] = useState(0);
@@ -3985,6 +4958,7 @@ function DeckView({
   const [continuing, setContinuing] = useState(false);
   const [continueUnavailable, setContinueUnavailable] = useState(false);
   const countedRef = useRef<Set<number>>(new Set());
+  const fuzzyRequeuesRef = useRef<Map<number, number>>(new Map());
   const noteTimer = useRef<number | null>(null);
   const [revealed, setRevealed] = useState(false);
   // True while resetting to a new card's front, so the flip back is
@@ -4043,14 +5017,15 @@ function DeckView({
   // (e.g. after raising the daily goal in settings from the sheet).
   useEffect(() => {
     if (started) return;
-    setQueue(deckFor(data, partition).map((w) => w.id));
+    setQueue(buildQueue());
     setQuotaCount(data.today.newLearned);
-  }, [data, partition, started]);
+  }, [data, buildQueue, started]);
 
-  // Preload only this session's word recordings in the background.
+  // Preload only this session's word recordings in the background
+  // (capped: an unlimited queue can hold the whole book).
   const initialQueue = useRef(queue).current;
   useEffect(() => {
-    preloadWordAudio(initialQueue.map((id) => allWords.get(id)));
+    preloadWordAudio(initialQueue.slice(0, 40).map((id) => allWords.get(id)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -4068,7 +5043,9 @@ function DeckView({
       setQuotaCount(result.newLearned);
       if (args.grade === "mastered") {
         setPendingReplacement((n) => Math.max(0, n - 1));
-        if (result.replacement) {
+        // Unlimited already contains every remaining word; a drawn
+        // replacement would duplicate a queued card.
+        if (result.replacement && modeRef.current !== "unlimited") {
           const replacement = result.replacement;
           setExtraWords((m) => new Map(m).set(replacement.id, replacement));
           setQueue((q) => (q.includes(replacement.id) ? q : [...q, replacement.id]));
@@ -4171,11 +5148,14 @@ function DeckView({
       busyRef.current = true;
       const firstToday = !seenRef.current.has(currentId);
       seenRef.current.add(currentId);
-      if (partition === "new" && !countedRef.current.has(currentId)) {
+      const gradedWord = allWords.get(currentId);
+      const isNewWord = gradedWord?.state === "new" || gradedWord?.state === "queued";
+      if (isNewWord && !countedRef.current.has(currentId)) {
         if (g === "mastered") {
-          // Already known: does not advance today's quota; the server
-          // draws a replacement, appended to this session on response.
-          if (quotaCount < data.today.goal) setPendingReplacement((n) => n + 1);
+          // Already known: does not advance today's quota; in today
+          // mode a replacement is drawn and appended on response.
+          if (modeRef.current === "today" && quotaCount < data.today.goal)
+            setPendingReplacement((n) => n + 1);
         } else {
           countedRef.current.add(currentId);
           setQuotaCount((n) => Math.min(data.today.goal, n + 1));
@@ -4191,16 +5171,16 @@ function DeckView({
       advancingRef.current = true;
       setFrozenId(currentId);
       setAdvancing("edge");
-      setQueue((q) => {
-        const [head, ...rest] = q;
-        if (head == null) return q;
-        if (g === "unknown") {
-          const at = Math.min(3, rest.length);
-          return [...rest.slice(0, at), head, ...rest.slice(at)];
-        }
-        return rest;
-      });
-      if (g !== "unknown") setDoneCount((c) => c + 1);
+      // 不认识 reoccurs after 3 cards, 模糊 after 8 (max twice per
+      // session, then it counts as done for today); 认识/已掌握 leave.
+      const requeue = requeueAfterGrade(
+        queue,
+        g,
+        fuzzyRequeuesRef.current.get(currentId) ?? 0,
+      );
+      fuzzyRequeuesRef.current.set(currentId, requeue.fuzzyRequeues);
+      setQueue(requeue.queue);
+      if (requeue.done) setDoneCount((c) => c + 1);
       setSessionGrades((s) => ({ ...s, [g]: s[g] + 1 }));
       const finishAdvance = () => {
         // 360deg and 0deg are the same picture: reset instantly
@@ -4230,7 +5210,7 @@ function DeckView({
         }, 300),
       ];
     },
-    [currentId, grade, partition, quotaCount, data.today.goal],
+    [currentId, grade, queue, allWords, quotaCount, data.today.goal],
   );
 
   // Tapping a grade button plays its tone, vibrates and flips the
@@ -4308,10 +5288,12 @@ function DeckView({
   const isNewDeck = partition === "new";
   // Header counts cards completed in this session; replacement words drawn
   // for skipped already-known words extend the total as they arrive.
+  // In unlimited mode the total is the whole remaining book queue.
   const sessionTotal = doneCount + queue.length + pendingReplacement;
   const progressPct = sessionTotal ? (doneCount / sessionTotal) * 100 : 0;
-  const reviewCount = isNewDeck ? 0 : queue.length;
-  const newCount = isNewDeck ? queue.length : 0;
+  const reviewCount = sessionParts.reviews.length;
+  const newCount = sessionParts.news.length;
+  const unlimitedLoading = mode === "unlimited" && !bookWords && !bookLoadFailed;
   const chipLabel = displayCurrent
     ? `${displayCurrent.state === "new" ? t.newWord : t.reviewWord}${displayCurrent.freq ? ` · ${displayCurrent.book} ${displayCurrent.freq}` : direction === "zh" ? ` · ${bookExam(displayCurrent.book)} ${bookLevel(displayCurrent.book)}` : ""}`
     : isNewDeck
@@ -4327,14 +5309,14 @@ function DeckView({
             {bookTitle(t, data.settings.currentBook)} · {metaTitle}
           </p>
           <p
-            className="mt-1 text-[15px] font-bold tabular-nums text-[var(--text)]"
+            className="mt-1 text-[15px] font-semibold tabular-nums text-[var(--text)]"
             aria-label={t.completedAria(doneCount, sessionTotal)}
           >
             {doneCount} / {sessionTotal}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[15px] font-bold tabular-nums text-[var(--text)] sm:hidden" aria-label={t.completedAria(doneCount, sessionTotal)}>
+          <span className="text-[15px] font-semibold tabular-nums text-[var(--text)] sm:hidden" aria-label={t.completedAria(doneCount, sessionTotal)}>
             {doneCount} / {sessionTotal}
           </span>
           <AppearanceToggle data={data} today={today} t={t} theme={theme} onThemeChange={onThemeChange} />
@@ -4342,7 +5324,7 @@ function DeckView({
             type="button"
             onClick={() => setSettingsOpen(true)}
             aria-label={t.openSettings}
-            className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
           >
             <Settings size={18} aria-hidden="true" />
           </button>
@@ -4350,7 +5332,7 @@ function DeckView({
             type="button"
             onClick={onExit}
             aria-label={t.endSession}
-            className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--surface)] text-[var(--dim)]"
           >
             <X size={19} strokeWidth={2.2} aria-hidden="true" />
           </button>
@@ -4358,7 +5340,7 @@ function DeckView({
       </div>
       <div className="mx-auto mt-5 h-1.5 w-full max-w-xl overflow-hidden rounded-full bg-[var(--progress-track)]">
         <div
-          className="h-full rounded-full bg-[#779be7] transition-all duration-300"
+          className="progress-fill h-full rounded-full bg-[#779be7]"
           style={{ width: `${Math.min(100, progressPct)}%` }}
         />
       </div>
@@ -4377,7 +5359,7 @@ function DeckView({
                   type="button"
                   onClick={onExit}
                   aria-label={t.closeHome}
-                  className="speaker-btn flex h-10 w-10 items-center justify-center rounded-full text-[var(--text-2)]"
+                  className="speaker-btn flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-2)]"
                 >
                   <X size={26} strokeWidth={2.2} />
                 </button>
@@ -4385,7 +5367,7 @@ function DeckView({
                   type="button"
                   onClick={() => setSettingsOpen(true)}
                   aria-label={t.openSettings}
-                  className="speaker-btn flex h-10 w-10 items-center justify-center rounded-full text-[var(--text-2)]"
+                  className="speaker-btn flex h-11 w-11 items-center justify-center rounded-full text-[var(--text-2)]"
                 >
                   <Settings size={24} aria-hidden="true" />
                 </button>
@@ -4406,27 +5388,65 @@ function DeckView({
                   className="sheet-up absolute inset-x-0 bottom-0 rounded-t-[28px] bg-[var(--surface)] px-6 pb-safe pt-3 shadow-[0_-8px_32px_rgba(0,0,0,0.12)]"
                 >
                   <span aria-hidden="true" className="mx-auto block h-1.5 w-12 rounded-full bg-[var(--faint)]" />
-                  <h2 className="mt-5 text-[26px] font-bold leading-tight text-[var(--text)]">{t.todayPlan}</h2>
-                  <p className="mt-1.5 text-sm text-[var(--dim)]">
-                    {metaTitle}
-                    {isNewDeck ? t.planSubNew(quotaCount, data.today.goal) : t.planSubDue}
+                  <h2 className="mt-6 text-[28px] font-bold leading-tight text-[var(--text)]">
+                    {startFlow ? t.planTitle : t.todayPlan}
+                  </h2>
+                  {startFlow && (
+                    <div className="mt-4 grid grid-cols-2 gap-2 rounded-full bg-[var(--surface-2)] p-1.5" role="group" aria-label={t.planTitle}>
+                      {(
+                        [
+                          { value: "today", label: t.modeToday },
+                          { value: "unlimited", label: t.modeUnlimited },
+                        ] as const
+                      ).map((option) => (
+                        <button
+                          key={option.value}
+                          type="button"
+                          aria-pressed={mode === option.value}
+                          onClick={() => setMode(option.value)}
+                          className={`rounded-full py-3 text-[15px] font-semibold transition-colors ${
+                            mode === option.value
+                              ? "bg-[#779be7] text-white shadow-[0_8px_20px_rgba(119,155,231,0.4)]"
+                              : "text-[var(--dim)]"
+                          }`}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="mt-3 text-sm leading-relaxed text-[var(--dim)]">
+                    {startFlow
+                      ? mode === "unlimited"
+                        ? `${t.modeUnlimitedSub} · ${t.unlimitedBookLine(data.learnedCount, data.total)}`
+                        : `${t.modeTodaySub}${t.planSubNew(quotaCount, data.today.goal)}`
+                      : `${metaTitle}${t.planSubDue}`}
                   </p>
+                  {startFlow && (
+                    <p className="mt-1 text-sm tabular-nums text-[var(--dim)]">
+                      {unlimitedLoading
+                        ? t.dictLoading
+                        : bookLoadFailed && mode === "unlimited"
+                          ? t.dictLoadFail
+                          : t.sessionMixLine(reviewCount, newCount)}
+                    </p>
+                  )}
                   <div className="mt-5 grid grid-cols-2 gap-3.5">
                     <div className="rounded-[24px] bg-[var(--tile-mint)] px-4 py-6 text-center">
-                      <p className="text-[17px] font-semibold text-[var(--tile-mint-text)]">{t.dueReview}</p>
+                      <p className="text-base font-semibold text-[var(--tile-mint-text)]">{t.dueReview}</p>
                       <p className="mt-2 text-5xl font-bold tabular-nums text-[var(--tile-mint-text)]">{reviewCount}</p>
                     </div>
                     <div className="rounded-[24px] bg-[var(--tile-lav)] px-4 py-6 text-center">
-                      <p className="text-[17px] font-semibold text-[var(--tile-lav-text)]">{t.newWord}</p>
+                      <p className="text-base font-semibold text-[var(--tile-lav-text)]">{t.newWord}</p>
                       <p className="mt-2 text-5xl font-bold tabular-nums text-[var(--tile-lav-text)]">{newCount}</p>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setStarted(true)}
-                    disabled={queue.length === 0}
+                    disabled={queue.length === 0 || unlimitedLoading}
                     aria-label={t.startPlanAria(metaTitle)}
-                    className="mb-7 mt-6 h-14 w-full rounded-full bg-[#779be7] text-lg font-semibold text-white transition-opacity disabled:opacity-40"
+                    className="btn-3d mb-7 mt-6 h-14 w-full rounded-full bg-[#779be7] text-lg font-bold text-white disabled:opacity-40"
                   >
                     {t.startBtn}
                   </button>
@@ -4458,12 +5478,15 @@ function DeckView({
                     <div className="complete-medal">
                       <CompletionMedal />
                     </div>
-                    <h2 className="complete-rise mt-5 text-[28px] font-bold leading-tight tracking-wide text-[var(--text)]" style={{ animationDelay: "0.15s" }}>
+                    <h2 className="complete-rise mt-6 text-[28px] font-bold leading-tight tracking-wide text-[var(--text)]" style={{ animationDelay: "0.15s" }}>
                       {t.complete}
                     </h2>
+                    <p className="complete-rise mt-3 max-w-sm text-[15px] leading-relaxed text-[var(--ink-2)]" style={{ animationDelay: "0.22s" }}>
+                      {t.completeAffirm(promotedCount, masteredCount)}
+                    </p>
                     <dl
                       aria-label={t.groupStatsAria(memoryCount, promotedCount, masteredCount)}
-                      className="complete-rise mt-12 grid w-full grid-cols-3 divide-x divide-[var(--border)]" style={{ animationDelay: "0.3s" }}
+                      className="complete-rise mt-8 grid w-full grid-cols-3 divide-x divide-[var(--border)]" style={{ animationDelay: "0.3s" }}
                     >
                       <div className="px-2">
                         <dd className="text-[28px] font-bold leading-tight tabular-nums text-[var(--text)]">
@@ -4488,7 +5511,10 @@ function DeckView({
                       </div>
                     </dl>
                   </div>
-                  {(!canContinue || continueUnavailable) && (
+                  <p className="complete-rise pb-4 text-sm leading-relaxed text-[var(--ink-3)]" style={{ animationDelay: "0.38s" }}>
+                    {t.completeTomorrow(data.stats.streak)}
+                  </p>
+                  {(mode === "unlimited" || !canContinue || continueUnavailable) && (
                     <p role="status" className="pb-3 text-sm text-[var(--dim)]">
                       {t.noNextGroup}
                     </p>
@@ -4505,9 +5531,9 @@ function DeckView({
                     <button
                       type="button"
                       onClick={handleContinue}
-                      disabled={!canContinue || continuing || continueUnavailable}
+                      disabled={mode === "unlimited" || !canContinue || continuing || continueUnavailable}
                       aria-label={
-                        !canContinue || continueUnavailable ? t.continueNoneAria : t.continueAria
+                        mode === "unlimited" || !canContinue || continueUnavailable ? t.continueNoneAria : t.continueAria
                       }
                       className="start-btn h-14 w-full rounded-full bg-[#779be7] text-lg font-semibold text-white disabled:opacity-40"
                     >
@@ -4538,7 +5564,7 @@ function DeckView({
                         className={`card-face card-face-front absolute inset-0 rounded-[32px] border border-[var(--border)] bg-[var(--card-front)] ${revealed ? "pointer-events-none" : ""}`}
                       >
                         <div className="relative flex h-full flex-col items-center justify-center overflow-hidden p-6 text-center sm:p-8">
-                          <span className="absolute left-1/2 top-6 max-w-[calc(100%-8.5rem)] -translate-x-1/2 truncate whitespace-nowrap rounded-full bg-[var(--accent-tint)] px-3.5 py-1 text-[13px] font-bold text-[var(--accent-deep)]">
+                          <span className="absolute left-1/2 top-6 max-w-[calc(100%-8.5rem)] -translate-x-1/2 truncate whitespace-nowrap rounded-full bg-[var(--accent-tint)] px-3.5 py-1 text-sm font-semibold text-[var(--accent-deep)]">
                             {chipLabel}
                           </span>
                           <span className="absolute right-5 top-5">
@@ -4591,7 +5617,7 @@ function DeckView({
                                 autoplayedRef.current = displayCurrent.id;
                                 playWordAudio(displayCurrent);
                               }}
-                              className="speaker-btn mt-6 flex shrink-0 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-5 py-2.5 text-sm font-bold text-[var(--accent-deep)]"
+                              className="speaker-btn mt-6 flex shrink-0 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-6 py-3 text-sm font-semibold text-[var(--accent-deep)]"
                             >
                               <Volume2 size={19} aria-hidden="true" />
                               {t.playPronunciation}
@@ -4651,12 +5677,12 @@ function DeckView({
                                 autoplayedRef.current = displayCurrent.id;
                                 playWordAudio(displayCurrent);
                               }}
-                              className="speaker-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/20 text-white"
+                              className="speaker-btn flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/20 text-white"
                             >
                               <Volume2 size={20} aria-hidden="true" />
                             </button>
                           </div>
-                          <p className={`${wordFont(direction)} mt-1.5 line-clamp-1 text-[16px] font-medium leading-snug text-white/90`} lang={direction === "ja" ? "ja" : "zh-CN"}>
+                          <p className={`${wordFont(direction)} mt-1.5 line-clamp-1 text-base font-medium leading-snug text-white/90`} lang={direction === "ja" ? "ja" : "zh-CN"}>
                             {displayCurrent.reading}
                             {direction === "ja" && (
                               <span className="ml-2.5 text-[15px] font-normal text-white/70">{displayCurrent.romanization}</span>
@@ -4684,7 +5710,7 @@ function DeckView({
                                       e.stopPropagation();
                                       playExampleAudio(displayCurrent);
                                     }}
-                                    className="speaker-btn flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-white"
+                                    className="speaker-btn tap-44 flex h-8 w-8 items-center justify-center rounded-full bg-white/20 text-white"
                                   >
                                     <Volume2 size={17} aria-hidden="true" />
                                   </button>
@@ -4707,7 +5733,7 @@ function DeckView({
                   </div>
                   <p
                     aria-hidden={revealed || !!advancing}
-                    className={`mt-1.5 flex h-5 shrink-0 items-center gap-1.5 text-[13px] font-medium leading-5 text-[var(--faint)] transition-opacity duration-150 ${revealed || advancing ? "opacity-0" : "opacity-100"}`}
+                    className={`mt-1.5 flex h-5 shrink-0 items-center gap-1.5 text-sm font-medium leading-5 text-[var(--faint)] transition-opacity duration-150 ${revealed || advancing ? "opacity-0" : "opacity-100"}`}
                   >
                     <Hand size={16} aria-hidden="true" />
                     {t.tapCardFlip}
@@ -4747,12 +5773,12 @@ function DeckView({
                               ? { animationDelay: `${segIndex * 45}ms` }
                               : undefined
                           }
-                          className={`grade-btn rounded-full border py-3.5 text-[16px] font-bold leading-tight ${seg.pillClass} ${
+                          className={`grade-btn rounded-full border py-3.5 text-base font-semibold leading-tight ${seg.pillClass} ${
                             revealed && !advancing ? "grade-fade-up" : ""
                           }`}
                         >
                           {seg.label}
-                          <span className="mt-0.5 block text-[11px] font-semibold opacity-70">{seg.hint}</span>
+                          <span className="mt-0.5 block text-xs font-semibold opacity-70">{seg.hint}</span>
                         </button>
                       );
                     })}

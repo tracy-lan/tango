@@ -970,8 +970,31 @@ async function searchDictionary(args: {
   };
 }
 
+/**
+ * Every word in the current book, studied or not (unlimited mode).
+ * getOverview only returns unlocked/studied partitions; the queued
+ * remainder of the book lives only in the catalog, so unlimited
+ * sessions load it through here. States/due dates come from the
+ * store exactly as in the overview partitions.
+ */
+async function getBookWords(): Promise<Word[]> {
+  const store = loadStore();
+  const book = store.settings.currentBook;
+  const catalog = await loadCatalog(book);
+  return catalog.map((tuple, i) =>
+    toWord(
+      book,
+      i,
+      tuple,
+      store.progress[progressKey(book, i + 1)],
+      (store.favourites ?? []).includes(progressKey(book, i + 1)),
+    ),
+  );
+}
+
 export const api = {
   getOverview,
+  getBookWords,
   selectBook,
   gradeWord,
   updateSettings,
